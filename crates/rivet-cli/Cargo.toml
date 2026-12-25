@@ -9,8 +9,8 @@ description = "Command-line tool for Rivet, mainly for testing rivet-core."
 publish = false
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.7", features = ["derive", "env"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 png = "0.18.1"
 rivet-core = { path = "../rivet-core" }
 

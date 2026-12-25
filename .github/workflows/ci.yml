@@ -129,5 +129,5 @@ jobs:
       # Docker Hub, whose pull limit for shared runners can fail the job.
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny@0.20.2
+          tool: cargo-deny@0.22.3
       - run: cargo deny --all-features check

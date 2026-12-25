@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 use pdfium_render::prelude::*;
 
-use crate::document::RawBindings;
 use crate::fonts::{self, LoadedFont};
 use crate::textlayout::{
     self, LINE_HEIGHT, Layout, TextAlign, TextDirection, TextStyle, VerticalAlign,

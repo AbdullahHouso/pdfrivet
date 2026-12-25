@@ -223,7 +223,7 @@ fn destination(
     index: u32,
 ) -> Option<Object> {
     let page = *pages.get(&(index + 1))?;
-    let top = media_box_top(doc, page).map_or(Object::Null, Object::Real);
+    let top = media_box_top(doc, page).map_or(Object::Null, Object::from);
     Some(Object::Array(vec![
         Object::Reference(page),
         Object::Name(b"XYZ".to_vec()),

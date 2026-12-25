@@ -17,7 +17,6 @@
 
 use std::marker::PhantomData;
 
-use crate::document::RawBindings;
 use pdfium_render::prelude::*;
 use serde::Deserialize;
 use ts_rs::TS;

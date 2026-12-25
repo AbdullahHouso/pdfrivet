@@ -38,7 +38,6 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::document::RawBindings;
 use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;

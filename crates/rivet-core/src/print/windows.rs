@@ -11,7 +11,6 @@
 
 #![allow(unsafe_code)]
 
-use crate::document::RawBindings;
 use pdfium_render::prelude::*;
 use serde::Serialize;
 use ts_rs::TS;

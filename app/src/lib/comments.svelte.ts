@@ -12,15 +12,7 @@ import { boxAt, codeAt, hasBox, type PageText } from "./textSelect";
 
 /** What kind of annotation, as the panel shows and filters them. */
 export type CommentKind =
-  | "highlight"
-  | "underline"
-  | "strikeout"
-  | "ink"
-  | "shape"
-  | "note"
-  | "text"
-  | "stamp"
-  | "other";
+  "highlight" | "underline" | "strikeout" | "ink" | "shape" | "note" | "text" | "stamp" | "other";
 
 export function commentKind(a: Annotation): CommentKind {
   switch (a.kind.kind) {

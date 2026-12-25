@@ -19,7 +19,7 @@ use ts_rs::TS;
 
 use crate::{
     Document, Error, ErrorCode, OutlineItem, Result,
-    document::{RawBindings, Source, load},
+    document::{Source, load},
 };
 
 /// Where a page of the new arrangement comes from.

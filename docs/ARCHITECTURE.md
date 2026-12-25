@@ -117,10 +117,8 @@ Rust types marked `#[derive(TS)]` are exported to `app/src/lib/bindings/` when
   replaced, an option is selected. PDFium applies each field type's rules and regenerates
   the field's appearance, so results look right in other readers too.
 - These functions need raw PDFium handles. pdfium-render's `get_handle_from_*` accessors
-  (our upstream PRs, on its main branch until 0.9.5 is released; `[patch.crates-io]` in
-  `Cargo.toml`) give them, and `RawBindings` (`document.rs`) is a second binding to the same
-  loaded library, because pdfium-render keeps its own private. Each `unsafe` call explains
-  why it's safe.
+  give them, called on its raw bindings (`pdfium.bindings()`, from the
+  `PdfiumLibraryBindingsAccessor` trait). Each `unsafe` call explains why it's safe.
 - In the UI, `FormLayer.svelte` puts invisible controls over the fields PDFium draws. Text
   fields open a real `<input>`, so typing Arabic and using input methods work normally.
   After each change the tab's `revision` goes up and the page re-renders.

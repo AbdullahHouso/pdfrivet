@@ -5,10 +5,9 @@ members = ["crates/rivet-core", "crates/rivet-cli", "xtask", "app/src-tauri"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101"
 license = "MPL-2.0"
 repository = "https://github.com/AbdullahHouso/pdfrivet"
-authors = ["Abdullah Houso"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -30,9 +29,3 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
-
-# pdfium-render from upstream's main branch: it has the raw-handle accessors
-# (`PdfiumLibraryBindings::get_handle_from_*`, our PRs #276/#277, merged) that
-# form filling and page moves need. Switch back to crates.io once 0.9.5 is out.
-[patch.crates-io]
-pdfium-render = { git = "https://github.com/ajrcarey/pdfium-render", rev = "ea2961cb8ac777bb1a06dddb8efd272d34d74f18" }

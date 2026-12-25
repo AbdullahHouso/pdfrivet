@@ -12,7 +12,8 @@
 
 #![allow(unsafe_code)]
 
-use crate::{Document, Error, ErrorCode, Result, document::RawBindings};
+use crate::{Document, Error, ErrorCode, Result};
+use pdfium_render::prelude::PdfiumLibraryBindingsAccessor;
 
 /// PDFium's `FLAT_NORMALDISPLAY`: flatten what shows on screen.
 const FLAT_NORMAL_DISPLAY: i32 = 0;

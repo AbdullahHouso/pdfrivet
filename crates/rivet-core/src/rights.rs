@@ -7,8 +7,6 @@
 
 use pdfium_render::prelude::*;
 
-use crate::document::RawBindings;
-
 /// The permissions in effect for the open document (all of them when it isn't
 /// protected, or was opened with its owner password).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

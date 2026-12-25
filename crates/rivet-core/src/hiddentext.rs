@@ -120,7 +120,7 @@ fn add_font(doc: &mut lopdf::Document, texts: &[(usize, &str)], widths: &[f32]) 
     for (code, &width) in codes().zip(widths) {
         all[usize::from(code) - 0x21] = width.max(1.0);
     }
-    let widths: Vec<Object> = all.into_iter().map(Object::Real).collect();
+    let widths: Vec<Object> = all.into_iter().map(Object::from).collect();
     doc.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",

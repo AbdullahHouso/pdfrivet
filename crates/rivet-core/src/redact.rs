@@ -23,7 +23,6 @@
 
 use std::io::Cursor;
 
-use crate::document::RawBindings;
 use pdfium_render::prelude::*;
 
 use crate::{

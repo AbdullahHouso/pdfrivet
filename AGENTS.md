@@ -20,7 +20,7 @@ Read `docs/ARCHITECTURE.md` before larger changes, and `CONTRIBUTING.md` for the
 - Current limitations are not product exclusions. A missing feature or a roadmap milestone that
   hasn't been reached is not a reason to turn a request down.
 - Fix upstream libraries upstream. A fork is a temporary bridge only, with a comment saying when to
-  remove it (see pdfium-render below).
+  remove it.
 
 ## Privacy
 
@@ -137,10 +137,16 @@ CI (`.github/workflows/ci.yml`) runs them on Linux and Windows on every push to 
 
 ## Dependencies to know
 
-- pdfium-render comes from upstream's main branch via `[patch.crates-io]` in the root `Cargo.toml`
-  (our merged PRs #276, #277: raw handles, `ModDate`). When **pdfium-render 0.9.5** is released,
-  drop the patch. Raw PDFium calls go through `RawBindings` (`document.rs`): `pdfium.bindings()`
-  and `bindings.get_handle_from_page/form/document(…)`.
+- Raw PDFium calls (what pdfium-render doesn't wrap) go through `pdfium.bindings()`
+  (`PdfiumLibraryBindingsAccessor`) and `bindings.get_handle_from_page/form/document(…)`.
+- pdfium-render accepts any `windows` 0.x, so a plain `cargo update` can move it to a newer one than
+  ours and break the Windows build (it relies on our crate's features). Put it back with
+  `cargo update -p windows@<new> --precise <ours>`. Check Windows code of `rivet-core` from Linux:
+  `cargo clippy -p rivet-core --lib --target x86_64-pc-windows-msvc`.
+- TypeScript 7 checks `.svelte` files through `@sveltejs/ts-content-mapper` (`contentMappers` in
+  `app/tsconfig.json`); without it svelte-check can't see them.
+- Numbers written into PDFs through lopdf: use `Object::from(f32)`, not `Object::Real(x as f64)`,
+  which writes `0.1` as `0.10000000149011612`.
 
 ## Development environment
 
