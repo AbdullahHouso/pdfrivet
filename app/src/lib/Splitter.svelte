@@ -72,8 +72,7 @@ function onkeydown(e: KeyboardEvent) {
 <!-- A window splitter: focusable and adjustable with the keyboard. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
-  class="splitter {edge}"
-  class:dragging
+  class={[`splitter ${edge}`, { dragging }]}
   role="separator"
   aria-orientation="vertical"
   aria-label={label}

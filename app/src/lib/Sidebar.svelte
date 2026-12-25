@@ -52,7 +52,7 @@ export async function addBookmark(page = tab.page) {
       </button>
     {/each}
   </div>
-  <div class="pane" class:fixed={pane === "search"}>
+  <div class={["pane", { fixed: pane === "search" }]}>
     {#key pane}
     <div class="pane-content" in:fade>
     {#if pane === "thumbnails"}

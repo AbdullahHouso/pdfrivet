@@ -262,12 +262,12 @@ function run(command: () => void) {
   </button>
   <div id="tools-menu" class="menu tools-menu" popover bind:this={toolsMenu}>
     {#each [["document", "tools-this-document"], ["create", "tools-create"]] as const as [group, heading] (group)}
-      {@const list = TOOLS.filter((t) => t.group === group)}
+      {const list = $derived(TOOLS.filter((t) => t.group === group))}
       {#if list.length}
         <div class="menu-section" role="group" aria-label={i18n.t(heading)}>
           <span class="menu-label">{i18n.t(heading)}</span>
           {#each list as tool (tool.id)}
-            {@const disabled = tool.needsDocument && (!tab || (tool.needsAssemble && !tab.info.canAssemble))}
+            {const disabled = $derived(tool.needsDocument && (!tab || (tool.needsAssemble && !tab.info.canAssemble)))}
             <button class="menu-item command" {disabled} onclick={() => runTool(tool.id)}
               title={tab && tool.needsAssemble && !tab.info.canAssemble ? i18n.t("error-assemble-not-allowed") : undefined}>
               <span class="tool-name"><Icon name={tool.icon} />{i18n.t(tool.label)}</span>

@@ -41,10 +41,9 @@ let hitRects = $derived(
 </script>
 
 {#each hitRects as { r: rect, current }, i (i)}
-  {@const r = rotateRect(rect, rotation)}
+  {const r = $derived(rotateRect(rect, rotation))}
   <div
-    class="hit"
-    class:current
+    class={["hit", { current }]}
     style:left="{r.left * 100}%"
     style:top="{r.top * 100}%"
     style:width="{(r.right - r.left) * 100}%"
@@ -53,7 +52,7 @@ let hitRects = $derived(
 {/each}
 
 {#each rects as rect, i (i)}
-  {@const r = rotateRect(rect, rotation)}
+  {const r = $derived(rotateRect(rect, rotation))}
   <div
     class="selection"
     style:left="{r.left * 100}%"

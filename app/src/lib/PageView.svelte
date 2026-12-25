@@ -213,13 +213,13 @@ $effect(() => {
 });
 </script>
 
-<div class="page" class:loading={!rendered} style:width="{width}px" style:height="{height}px">
+<div class={["page", { loading: !rendered }]} style:width="{width}px" style:height="{height}px">
   <canvas bind:this={canvas}></canvas>
   {#if !thumbnail}
     <TextLayer {docId} {index} {rotation} {selected} {hits} />
   {/if}
   {#each links as link, i (i)}
-    {@const r = rotateRect(link, rotation)}
+    {const r = $derived(rotateRect(link, rotation))}
     <button
       class="link"
       style:left="{r.left * 100}%"

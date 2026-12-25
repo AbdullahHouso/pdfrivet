@@ -99,7 +99,7 @@ const choices = [
     <p>{i18n.t("protect-locked")}</p>
     <label class="field">
       {i18n.t("protect-owner-password")}
-      <input type="password" bind:value={ownerTry} use:focus aria-invalid={ownerWrong}
+      <input type="password" bind:value={ownerTry} {@attach focus} aria-invalid={ownerWrong}
         onkeydown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
@@ -118,7 +118,7 @@ const choices = [
     </label>
     {#if needOpen}
       <div class="sub">
-        <input type="password" bind:value={open1} use:focus placeholder={i18n.t("password")} aria-label={i18n.t("password")} />
+        <input type="password" bind:value={open1} {@attach focus} placeholder={i18n.t("password")} aria-label={i18n.t("password")} />
         <input type="password" bind:value={open2} placeholder={i18n.t("protect-repeat")} aria-label={i18n.t("protect-repeat")}
           aria-invalid={open2.length > 0 && open1 !== open2} />
         {#if weak}<span class="hint">{i18n.t("protect-weak")}</span>{/if}

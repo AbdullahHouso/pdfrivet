@@ -188,7 +188,7 @@ function onclick(e: MouseEvent) {
 
 {#snippet editor(placeholder: string)}
   <div class="editor">
-    <textarea bind:value={draft} dir="auto" rows="3" {placeholder} use:focusField onkeydown={onkey} disabled={busy}></textarea>
+    <textarea bind:value={draft} dir="auto" rows="3" {placeholder} {@attach focusField} onkeydown={onkey} disabled={busy}></textarea>
     <div class="actions">
       <button onclick={() => finish(false)} disabled={busy}>{i18n.t("cancel")}</button>
       <button class="primary" onclick={() => finish(true)} disabled={busy} title="Ctrl+Enter">{i18n.t("save")}</button>
@@ -199,8 +199,7 @@ function onclick(e: MouseEvent) {
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
   bind:this={card}
-  class="card"
-  class:selected
+  class={["card", { selected }]}
   style:--annot={color}
   {onclick}
   oncontextmenu={(e) => showMenu(e, a)}

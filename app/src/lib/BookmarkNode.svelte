@@ -50,17 +50,13 @@ function onRenameKey(e: KeyboardEvent) {
 
 <li role="treeitem" aria-expanded={hasChildren ? open : undefined} aria-selected={item.page === tree.current}>
   <div
-    class="row"
-    class:drop-before={drop === "before"}
-    class:drop-after={drop === "after"}
-    class:drop-inside={drop === "inside"}
-    class:dragged={tree.draggingKey === item.key}
+    class={["row", { "drop-before": drop === "before", "drop-after": drop === "after", "drop-inside": drop === "inside", dragged: tree.draggingKey === item.key }]}
     data-key={item.key}
     style:padding-inline-start="{depth * 14}px"
   >
     {#if hasChildren}
       <button class="toggle" onclick={() => tree.toggle(item.key)} aria-label={item.title} tabindex="-1">
-        <svg class:open class="flip-rtl" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+        <svg class={["flip-rtl", { open }]} viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
       </button>
     {:else}
       <span class="toggle"></span>
@@ -70,15 +66,13 @@ function onRenameKey(e: KeyboardEvent) {
         class="rename"
         dir="auto"
         value={item.title}
-        use:focusInput
+        {@attach focusInput}
         onkeydown={onRenameKey}
         onblur={(e) => tree.finishRename(item.key, e.currentTarget.value)}
       />
     {:else}
       <button
-        class="title"
-        class:current={item.page === tree.current}
-        class:no-page={item.page === null}
+        class={["title", { current: item.page === tree.current, "no-page": item.page === null }]}
         data-bookmark={item.key}
         onclick={() => tree.go(item)}
         ondblclick={() => tree.editable && tree.startRename(item.key)}

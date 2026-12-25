@@ -254,7 +254,7 @@ function use() {
       <p class="error">{i18n.t("signature-picture-error")}</p>
     {/if}
     {#if source}
-      <div class="preview" class:empty={!cleaned}>
+      <div class={["preview", { empty: !cleaned }]}>
         {#if cleaned}
           <canvas bind:this={preview}></canvas>
         {:else}

@@ -47,14 +47,14 @@ function when(ms: number): string {
   </div>
 
   <!-- Recent files first (the start side), tools beside them; stacked when narrow. -->
-  <div class="columns" class:both={settings.recent.length > 0}>
+  <div class={["columns", { both: settings.recent.length > 0 }]}>
     {#if settings.recent.length > 0}
       <section class="recent" aria-labelledby="recent-heading">
         <h2 id="recent-heading">{i18n.t("recent-files")}</h2>
         <ul>
           {#each settings.recent as file (file.path)}
-            {@const gone = missing.has(file.path)}
-            <li class:gone>
+            {const gone = $derived(missing.has(file.path))}
+            <li class={{ gone }}>
               <button class="open" onclick={() => onopenpath(file.path)} title={file.path}>
                 <Icon name="file" />
                 <span class="text">

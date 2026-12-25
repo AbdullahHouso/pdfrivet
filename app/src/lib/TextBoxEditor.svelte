@@ -65,8 +65,7 @@ function focus(el: HTMLTextAreaElement) {
 </script>
 
 <div
-  class="text-box"
-  class:editable
+  class={["text-box", { editable }]}
   style:left="{left}px"
   style:top="{y}px"
   style:width="{boxWidth}px"

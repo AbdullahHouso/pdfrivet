@@ -54,8 +54,8 @@ function choose(path: string) {
     <p class="empty">{i18n.t("no-recent-files")}</p>
   {:else}
     {#each files as file (file.path)}
-      {@const gone = missing.has(file.path)}
-      <button class="item" class:gone role="menuitem" onclick={() => choose(file.path)}>
+      {const gone = $derived(missing.has(file.path))}
+      <button class={["item", { gone }]} role="menuitem" onclick={() => choose(file.path)}>
         <Icon name="file" />
         <span class="text">
           <span class="name" dir="auto">{file.title}</span>

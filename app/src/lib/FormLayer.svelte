@@ -80,8 +80,8 @@ function focusOnMount(node: HTMLElement) {
 </script>
 
 {#each fields as field (field.index)}
-  {@const r = rotateRect(field, rotation)}
-  {@const style = `left:${r.left * 100}%;top:${r.top * 100}%;width:${(r.right - r.left) * 100}%;height:${(r.bottom - r.top) * 100}%`}
+  {const r = $derived(rotateRect(field, rotation))}
+  {const style = $derived(`left:${r.left * 100}%;top:${r.top * 100}%;width:${(r.right - r.left) * 100}%;height:${(r.bottom - r.top) * 100}%`)}
   {#if field.field.kind === "checkbox" || field.field.kind === "radio"}
     <button
       class="field"
@@ -114,7 +114,7 @@ function focusOnMount(node: HTMLElement) {
           dir="auto"
           aria-label={label(field)}
           bind:value={draft}
-          use:focusOnMount
+          {@attach focusOnMount}
           onblur={() => finishEditing(true)}
           onkeydown={(e) => e.key === "Escape" && finishEditing(false)}
         ></textarea>
@@ -126,7 +126,7 @@ function focusOnMount(node: HTMLElement) {
           dir="auto"
           aria-label={label(field)}
           bind:value={draft}
-          use:focusOnMount
+          {@attach focusOnMount}
           onblur={() => finishEditing(true)}
           onkeydown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();

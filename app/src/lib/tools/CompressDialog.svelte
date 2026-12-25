@@ -52,7 +52,7 @@ async function run() {
   progress={working ? 0.5 : null}>
   <div class="levels" role="radiogroup" aria-label={i18n.t("compress-title")}>
     {#each levels as [value, label, hint] (value)}
-      <label class="level" class:chosen={level === value}>
+      <label class={["level", { chosen: level === value }]}>
         <input type="radio" name="compress-level" {value} bind:group={level} disabled={working} />
         <span>
           <strong>{i18n.t(label)}</strong>

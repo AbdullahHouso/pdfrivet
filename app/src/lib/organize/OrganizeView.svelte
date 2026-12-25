@@ -442,21 +442,20 @@ const sizeSetting = { value: 170 };
   </div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="scroller" bind:this={scroller} bind:clientWidth={width} bind:clientHeight={height}
+  <div class={["scroller", { dragging }]} bind:this={scroller} bind:clientWidth={width} bind:clientHeight={height}
     onscroll={() => (scrollTop = scroller.scrollTop)} {onpointermove} {onpointerup} onpointercancel={onpointerup}
     onpointerdown={(e) => {
       if (e.target === scroller || e.target === content) selected = new Set();
-    }}
-    class:dragging>
+    }}>
     <div class="content" bind:this={content} style:height="{totalHeight}px">
       <!-- Cells are keyed by position, and a page's view is made anew when
            another page lands there: moving a drawn <canvas> in the DOM loses
            its pixels in WebKitGTK. Thumbnails come from the engine's cache. -->
       {#each visible as { item, index } (index)}
-        {@const fit = fitted(item)}
-        {@const source = sourceDoc(item, tab.docId)}
+        {const fit = $derived(fitted(item))}
+        {const source = $derived(sourceDoc(item, tab.docId))}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="cell" class:selected={selected.has(item.key)} class:lifted={dragging && selected.has(item.key)}
+        <div class={["cell", { selected: selected.has(item.key), lifted: dragging && selected.has(item.key) }]}
           style:inset-inline-start="{cellX(index)}px" style:top="{cellY(index)}px"
           style:width="{boxW}px" style:height="{rowH}px"
           title={hint(item)}

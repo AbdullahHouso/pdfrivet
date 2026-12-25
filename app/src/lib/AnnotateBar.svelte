@@ -225,7 +225,7 @@ async function run(action: (t: Tab) => Promise<unknown>) {
   </div>
 
   {#if textTarget}
-    {@const ts = textTarget.style}
+    {const ts = $derived(textTarget.style)}
     <div class="group style text-style" aria-label={i18n.t("annot-style")}>
       <FontPicker value={ts.font} onchange={(font) => applyText({ font })} />
       <SizeField value={ts.size} onchange={(size) => applyText({ size })} />

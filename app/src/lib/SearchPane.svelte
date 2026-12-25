@@ -56,7 +56,7 @@ $effect(() => {
   >
     <div class="spacer" style:height="{search.hits.length * ROW}px">
       {#each search.hits.slice(first, last) as hit, i (first + i)}
-        {@const index = first + i}
+        {const index = $derived(first + i)}
         <button
           class="result"
           role="option"

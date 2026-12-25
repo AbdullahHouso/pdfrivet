@@ -152,12 +152,11 @@ $effect(() => {
     <div class="content" style:height="{layout.totalHeight}px">
       {#if paneWidth > 0}
         {#each { length: Math.max(0, range[1] - range[0] + 1) } as _, i (range[0] + i)}
-          {@const index = range[0] + i}
-          {@const size = rotatedSize(tab.info.pageSizes[index], tab.rotation)}
-          {@const row = layout.rows[layout.rowOf[index]]}
+          {const index = $derived(range[0] + i)}
+          {const size = $derived(rotatedSize(tab.info.pageSizes[index], tab.rotation))}
+          {const row = $derived(layout.rows[layout.rowOf[index]])}
           <button
-            class="thumb"
-            class:current={index === tab.page}
+            class={["thumb", { current: index === tab.page }]}
             style:inset-inline-start="{layout.lefts[index]}px"
             style:top="{row.top}px"
             style:width="{layout.widths[index]}px"

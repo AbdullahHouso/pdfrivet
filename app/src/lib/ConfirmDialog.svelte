@@ -39,7 +39,7 @@ $effect(() => {
   <div class="actions">
     {#each choices as choice (choice.id)}
       <!-- svelte-ignore a11y_autofocus -->
-      <button class:primary={choice.primary} autofocus={choice.primary} onclick={() => onchoose(choice.id)}>
+      <button class={{ primary: choice.primary }} autofocus={choice.primary} onclick={() => onchoose(choice.id)}>
         {choice.label}
       </button>
     {/each}

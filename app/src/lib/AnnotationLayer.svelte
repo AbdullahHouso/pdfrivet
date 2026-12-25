@@ -667,8 +667,8 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 </script>
 
 {#snippet drawing(draft: Draft, draftStyle: ToolStyle)}
-      {@const color = rgb(draftStyle.color)}
-      {@const w = Math.max(1, draftStyle.width * scale)}
+      {const color = $derived(rgb(draftStyle.color))}
+      {const w = $derived(Math.max(1, draftStyle.width * scale))}
       {#if draft.tool === "pen"}
         <polyline class="preview" points={draft.points.map((p) => `${p.x},${p.y}`).join(" ")}
           stroke={color} stroke-width={w} opacity={draftStyle.opacity} />
@@ -676,11 +676,11 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
         <line class="preview" x1={draft.from.x} y1={draft.from.y} x2={draft.to.x} y2={draft.to.y}
           stroke={color} stroke-width={w} opacity={draftStyle.opacity} />
       {:else}
-        {@const x = Math.min(draft.from.x, draft.to.x)}
-        {@const y = Math.min(draft.from.y, draft.to.y)}
-        {@const dw = Math.abs(draft.to.x - draft.from.x)}
-        {@const dh = Math.abs(draft.to.y - draft.from.y)}
-        {@const fill = draftStyle.fill ? rgb(lighter(draftStyle.color)) : "none"}
+        {const x = $derived(Math.min(draft.from.x, draft.to.x))}
+        {const y = $derived(Math.min(draft.from.y, draft.to.y))}
+        {const dw = $derived(Math.abs(draft.to.x - draft.from.x))}
+        {const dh = $derived(Math.abs(draft.to.y - draft.from.y))}
+        {const fill = $derived(draftStyle.fill ? rgb(lighter(draftStyle.color)) : "none")}
         {#if draft.tool === "rectangle"}
           <rect class="preview" {x} {y} width={dw} height={dh} stroke={color} stroke-width={w} {fill}
             opacity={draftStyle.opacity} />
@@ -695,10 +695,7 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="annot-layer"
-  class:drawing={drawingTool}
-  class:eraser={tool === "eraser"}
-  class:writing={tool === "text"}
+  class={["annot-layer", { drawing: drawingTool, eraser: tool === "eraser", writing: tool === "text" }]}
   bind:this={layer}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
@@ -720,18 +717,17 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
           <polyline class="hit stroke" points={strokePoints([a.kind.from, a.kind.to])}
             onpointerdown={(e) => onShapeDown(e, a)} />
         {:else if a.kind.kind === "freeText"}
-          {@const r = rectToPx(a.rect, box)}
+          {const r = $derived(rectToPx(a.rect, box))}
           <rect class="hit fill text" x={r.left} y={r.top} width={r.width} height={r.height}
             onpointerdown={(e) => onShapeDown(e, a)} />
         {:else if a.kind.kind === "square" || a.kind.kind === "circle" || a.kind.kind === "note" || a.kind.kind === "stamp"}
-          {@const r = rectToPx(a.rect, box)}
+          {const r = $derived(rectToPx(a.rect, box))}
           {#if a.kind.kind === "circle"}
-            <ellipse class="hit" class:stroke={!a.kind.fill} class:fill={!!a.kind.fill}
+            <ellipse class={["hit", { stroke: !a.kind.fill, fill: !!a.kind.fill }]}
               cx={r.left + r.width / 2} cy={r.top + r.height / 2} rx={r.width / 2} ry={r.height / 2}
               onpointerdown={(e) => onShapeDown(e, a)} />
           {:else}
-            <rect class="hit" class:stroke={a.kind.kind === "square" && !a.kind.fill}
-              class:fill={a.kind.kind !== "square" || !!a.kind.fill}
+            <rect class={["hit", { stroke: a.kind.kind === "square" && !a.kind.fill, fill: a.kind.kind !== "square" || !!a.kind.fill }]}
               x={r.left} y={r.top} width={r.width} height={r.height}
               onpointerdown={(e) => onShapeDown(e, a)} />
           {/if}
@@ -749,12 +745,12 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
     <!-- The signature being placed, following the pointer. -->
     {#if ghost && annotate.signature}
-      {@const sig = annotate.signature}
+      {const sig = $derived(annotate.signature)}
       {#if sig.kind === "image"}
         <image class="ghost" href={sig.png} x={ghost.left} y={ghost.top} width={ghost.width} height={ghost.height}
           preserveAspectRatio="none" />
       {:else}
-        {@const f = ghost.width / sig.width}
+        {const f = $derived(ghost.width / sig.width)}
         {#each sig.strokes as stroke, i (i)}
           <polyline class="preview ghost"
             points={stroke.map((p) => `${ghost.left + p.x * f},${ghost.top + p.y * f}`).join(" ")}
@@ -765,9 +761,9 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
     <!-- Where a dragged annotation will go (the original is hidden meanwhile). -->
     {#if (drag?.movedEnough ? drag.preview : dropped) && (drag?.original ?? dropped)}
-      {@const p = (drag?.movedEnough ? drag.preview : dropped) as Annotation}
-      {@const color = rgb(p.color)}
-      {@const w = previewWidth(p, drag?.original ?? p)}
+      {const p = $derived((drag?.movedEnough ? drag.preview : dropped) as Annotation)}
+      {const color = $derived(rgb(p.color))}
+      {const w = $derived(previewWidth(p, drag?.original ?? p))}
       {#if p.kind.kind === "ink"}
         {#each p.kind.strokes as stroke, i (i)}
           <polyline class="preview" points={strokePoints(stroke)} stroke={color} stroke-width={w}
@@ -777,7 +773,7 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
         <polyline class="preview" points={strokePoints([p.kind.from, p.kind.to])} stroke={color} stroke-width={w}
           stroke-opacity={p.opacity} />
       {:else}
-        {@const r = rectToPx(p.rect, box)}
+        {const r = $derived(rectToPx(p.rect, box))}
         {#if p.kind.kind === "circle"}
           <ellipse class="preview" cx={r.left + r.width / 2} cy={r.top + r.height / 2} rx={r.width / 2}
             ry={r.height / 2} stroke={color} stroke-width={w} fill={p.kind.fill ? rgb(p.kind.fill) : "none"}
@@ -799,17 +795,17 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
     <!-- The selection frame and its handles. -->
     {#if frame}
-      {@const { a, r } = frame}
+      {const { a, r } = $derived(frame)}
       <rect in:fade class="frame" x={r.left - 3} y={r.top - 3} width={r.width + 6} height={r.height + 6} />
       {#if canMove(a) && !drawingTool}
         {#if a.kind.kind === "line"}
           {#each [["from", a.kind.from], ["to", a.kind.to]] as const as [end, point] (end)}
-            {@const p = toPx(point, box)}
+            {const p = $derived(toPx(point, box))}
             <circle class="handle" cx={p.x} cy={p.y} r="5" onpointerdown={(e) => startDrag(e, a, end)} />
           {/each}
         {:else if !keepsSize(a)}
           {#each HANDLES as h (h)}
-            {@const p = handlePos(h, { left: r.left - 3, top: r.top - 3, width: r.width + 6, height: r.height + 6 })}
+            {const p = $derived(handlePos(h, { left: r.left - 3, top: r.top - 3, width: r.width + 6, height: r.height + 6 }))}
             <rect class="handle {h}" x={p.x - 4} y={p.y - 4} width="8" height="8"
               onpointerdown={(e) => startDrag(e, a, h)} ondblclick={() => fitText(a)} />
           {/each}
@@ -820,7 +816,7 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
   <!-- A text box or picture being moved: its own pixels, lifted off the page. -->
   {#if movingPixels}
-    {@const m = movingPixels}
+    {const m = $derived(movingPixels)}
     <div class="lifted" style:left="{m.left}px" style:top="{m.top}px" style:width="{m.width}px"
       style:height="{m.height}px" {@attach (el) => {
         el.append(m.image);
@@ -830,10 +826,10 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
   <!-- A text box being resized: laid out again, as it will look. -->
   {#if !movingPixels && (drag?.movedEnough ? drag.handle !== "move" : !!dropped) && (drag?.movedEnough ? drag.preview : dropped)?.kind.kind === "freeText"}
-    {@const p = (drag?.movedEnough ? drag.preview : dropped) as Annotation}
+    {const p = $derived((drag?.movedEnough ? drag.preview : dropped) as Annotation)}
     {#if p.kind.kind === "freeText"}
-      {@const r = rectToPx(p.rect, box)}
-      {@const left = growsLeft(p.kind.text, p.kind.style)}
+      {const r = $derived(rectToPx(p.rect, box))}
+      {const left = $derived(growsLeft(p.kind.text, p.kind.style))}
       <TextBoxEditor text={p.kind.text} style={p.kind.style} color={p.color} {scale}
         x={left ? r.left + r.width : r.left} y={r.top} growLeft={left} />
     {/if}
@@ -841,7 +837,7 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
   <!-- The text box being written. -->
   {#if textEdit}
-    {@const at = toPx(textEdit.anchor, box)}
+    {const at = $derived(toPx(textEdit.anchor, box))}
     <TextBoxEditor
       text={textEdit.text}
       style={textEdit.style}
@@ -860,7 +856,7 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
 
   <!-- Areas marked for redaction (applied when the document is saved). -->
   {#each tab.redactions.filter((m) => m.page === index) as mark (mark.id)}
-    {@const r = rectToPx(mark.rect, box)}
+    {const r = $derived(rectToPx(mark.rect, box))}
     <div class="redaction" in:fade out:out style:left="{r.left}px" style:top="{r.top}px" style:width="{r.width}px"
       style:height="{r.height}px">
       <button class="unmark" title={i18n.t("redact-unmark")} aria-label={i18n.t("redact-unmark")}
@@ -871,7 +867,7 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
   {/each}
 
   {#if selected && menuPos && !drag}
-    {@const a = selected}
+    {const a = $derived(selected)}
     <div class="annot-menu" in:pop out:out style:left="{menuPos.x}px" style:top="{menuPos.y}px" bind:clientWidth={menuWidth}>
       {#if a.editable}
         {#each PALETTE as color (toHex(color))}

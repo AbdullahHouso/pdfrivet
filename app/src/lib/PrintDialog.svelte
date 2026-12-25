@@ -274,8 +274,7 @@ function sheetsLabel(): string {
               style:height="{placement.sheetHeight * sheetScale}px"
             >
               <div
-                class="placed"
-                class:gray={grayscale}
+                class={["placed", { gray: grayscale }]}
                 style:left="{placement.x * sheetScale}px"
                 style:top="{placement.y * sheetScale}px"
                 style:width="{placement.width * sheetScale}px"

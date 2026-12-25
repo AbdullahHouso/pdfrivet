@@ -1005,7 +1005,7 @@ onMount(() => {
 />
 
 {#if active && annotate.open}
-  {@const tab = active}
+  {const tab = $derived(active)}
   <AnnotateBar
     {tab}
     onerror={(e) => (error = e)}
@@ -1019,7 +1019,7 @@ onMount(() => {
     <span>{i18n.t(`error-${error.code}`)}</span>
     <span class="error-actions">
       {#if error.code === "invalid-pdf" && repairable}
-        {@const path = repairable}
+        {const path = $derived(repairable)}
         <button onclick={() => repairFlow(path)}>{i18n.t("repair-try")}</button>
       {/if}
       <button onclick={() => (error = null)}>{i18n.t("dismiss")}</button>
@@ -1031,7 +1031,7 @@ onMount(() => {
   <div class="print-progress finished" role="status" aria-live="polite" in:rise out:out>
     <span>{finished.text}</span>
     {#if finished.path}
-      {@const path = finished.path}
+      {const path = $derived(finished.path)}
       <button onclick={() => openFiles([path])}>{i18n.t("open-file-short")}</button>
       <button onclick={() => revealItemInDir(path).catch(() => {})}>{i18n.t("show-in-folder")}</button>
     {/if}
@@ -1045,7 +1045,7 @@ onMount(() => {
   {#if active}
     {#if active.organizing}
       {#key active.id}
-        {@const tab = active}
+        {const tab = $derived(active)}
         <OrganizeView
           {tab}
           onclose={() => (tab.organizing = false)}
@@ -1090,12 +1090,10 @@ onMount(() => {
       <!-- One pane, or two files side by side (the focused one is the active tab). -->
       <div class="panes" bind:clientWidth={panesWidth}>
         {#each tabs.panes as tab, i (tab.id)}
-          {@const split = tabs.split}
+          {const split = $derived(tabs.split)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
-            class="pane"
-            class:split={split !== null}
-            class:focused={split !== null && tab === active}
+            class={["pane", { split: split !== null, focused: split !== null && tab === active }]}
             style:flex-basis={split && i === 0 ? `${startPaneWidth}px` : null}
             onpointerdowncapture={() => tabs.focusPane(tab.id)}
             onfocusin={() => tabs.focusPane(tab.id)}
@@ -1157,7 +1155,7 @@ onMount(() => {
       </div>
       {#if commentsOpen}
         {#key active.id}
-          {@const tab = active}
+          {const tab = $derived(active)}
           <div class="comments-wrap" in:fade out:out>
             <Splitter
               bind:value={() => commentsWidth, (w) => (commentsDrag = w)}
@@ -1269,7 +1267,7 @@ onMount(() => {
 {/if}
 
 {#if protecting}
-  {@const tab = protecting}
+  {const tab = $derived(protecting)}
   <ProtectDialog
     {tab}
     oncancel={() => (protecting = null)}
@@ -1298,7 +1296,7 @@ onMount(() => {
 {/if}
 
 {#if extracting}
-  {@const tab = extracting}
+  {const tab = $derived(extracting)}
   <ExtractDialog
     pageCount={tab.info.pageCount}
     initial={String(tab.page + 1)}
@@ -1320,7 +1318,7 @@ onMount(() => {
 {/if}
 
 {#if showProperties && active}
-  {@const tab = active}
+  {const tab = $derived(active)}
   <PropertiesDialog
     docId={tab.docId}
     path={tab.path}

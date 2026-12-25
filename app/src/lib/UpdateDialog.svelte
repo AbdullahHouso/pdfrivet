@@ -45,7 +45,7 @@ $effect(() => {
       <button class="primary" autofocus onclick={() => updater.dismiss()}>{i18n.t("close")}</button>
     </div>
   {:else if status?.kind === "available"}
-    {@const update = status.update}
+    {const update = $derived(status.update)}
     <h2 id="update-title">{i18n.t("update-available-title")}</h2>
     <p>{i18n.t("update-available", { version: update.version, current: update.currentVersion })}</p>
     {#if update.body?.trim()}
@@ -64,7 +64,7 @@ $effect(() => {
   {:else if status?.kind === "downloading"}
     <h2 id="update-title">{i18n.t("update-available-title")}</h2>
     {#if status.total}
-      {@const progress = Math.min(status.downloaded / status.total, 1)}
+      {const progress = $derived(Math.min(status.downloaded / status.total, 1))}
       <p role="status">{i18n.t("update-downloading", { progress })}</p>
       <progress max="1" value={progress}></progress>
     {:else}

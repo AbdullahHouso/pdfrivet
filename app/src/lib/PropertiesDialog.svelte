@@ -183,7 +183,7 @@ const yesNo = (v: boolean) => i18n.t(v ? "yes" : "no");
           </dl>
           <ul class="permissions" aria-label={i18n.t("props-allowed")}>
             {#each [["print", "perm-print"], ["copy", "perm-copy"], ["modify", "perm-modify"], ["fillForms", "perm-fill-forms"], ["annotate", "perm-annotate"]] as const as [key, label] (key)}
-              <li class:no={!details.permissions[key]}>
+              <li class={{ no: !details.permissions[key] }}>
                 <span aria-hidden="true">{details.permissions[key] ? "✓" : "✕"}</span>
                 {i18n.t(label)}
                 <span class="visually-hidden">{yesNo(details.permissions[key])}</span>

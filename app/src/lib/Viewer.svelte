@@ -663,7 +663,7 @@ function onFieldChange() {
      The scroll area handles page-turning keys itself, like a native document view. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class="scroller"
+  class={["scroller", { panning: pan?.active, "text-cursor": overText, "area-cursor": areaCursor, hand: settings.tool === "hand" }]}
   dir="ltr"
   role="document"
   tabindex="-1"
@@ -682,19 +682,14 @@ function onFieldChange() {
     e.preventDefault();
     oncontextmenu?.(e);
   }}
-  class:panning={pan?.active}
-  class:text-cursor={overText}
-  class:area-cursor={areaCursor}
-  class:hand={settings.tool === "hand"}
   data-tone={tab.pageTone}
 >
   <div class="content" bind:this={content} style:height="{layout.totalHeight}px" style:width="{contentWidth}px">
     {#if area}
-      {@const left = offsetX + layout.lefts[area.page] + Math.min(area.from.x, area.to.x) * layout.widths[area.page]}
-      {@const top = layout.tops[area.page] + Math.min(area.from.y, area.to.y) * layout.heights[area.page]}
+      {const left = $derived(offsetX + layout.lefts[area.page] + Math.min(area.from.x, area.to.x) * layout.widths[area.page])}
+      {const top = $derived(layout.tops[area.page] + Math.min(area.from.y, area.to.y) * layout.heights[area.page])}
       <div
-        class="area"
-        class:redact={annotate.tool === "redact"}
+        class={["area", { redact: annotate.tool === "redact" }]}
         style:left="{left}px"
         style:top="{top}px"
         style:width="{Math.abs(area.to.x - area.from.x) * layout.widths[area.page]}px"

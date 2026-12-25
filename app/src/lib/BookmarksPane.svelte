@@ -274,8 +274,7 @@ function onclickcapture(e: MouseEvent) {
     <p class="empty">{i18n.t("bookmarks-empty")}</p>
   {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <ul class="tree" role="tree" aria-label={i18n.t("bookmarks")} bind:this={list} onclickcapture={onclickcapture}
-      class:dragging={drag?.moving}>
+    <ul class={["tree", { dragging: drag?.moving }]} role="tree" aria-label={i18n.t("bookmarks")} bind:this={list} onclickcapture={onclickcapture}>
       {#each items as item (item.key)}
         <BookmarkNode {item} depth={0} {tree} />
       {/each}

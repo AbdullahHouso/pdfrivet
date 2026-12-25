@@ -32,7 +32,7 @@ $effect(() => {
 });
 </script>
 
-<dialog out:dialogOut|global bind:this={dialog} class:wide aria-labelledby={id}
+<dialog out:dialogOut|global bind:this={dialog} class={{ wide }} aria-labelledby={id}
   oncancel={(e) => { e.preventDefault(); oncancel(); }}>
   <form onsubmit={(e) => { e.preventDefault(); onsubmit?.(); }}>
     <div class="head">

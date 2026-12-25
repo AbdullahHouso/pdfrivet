@@ -42,12 +42,10 @@ function showMenu(e: MouseEvent, tab: Tab) {
 
 <div class="tabbar" role="tablist" aria-label={i18n.t("open-documents")}>
   {#each tabs.list as tab (tab.id)}
-    {@const active = tab.id === tabs.active?.id}
+    {const active = $derived(tab.id === tabs.active?.id)}
     <div
       in:pop
-      class="tab"
-      class:active
-      class:shown={!active && shown(tab)}
+      class={["tab", { active, shown: !active && shown(tab) }]}
       role="tab"
       tabindex={active ? 0 : -1}
       aria-selected={active}
