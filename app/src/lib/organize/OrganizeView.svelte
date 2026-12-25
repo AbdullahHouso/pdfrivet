@@ -323,7 +323,7 @@ function onpointerup(e: PointerEvent) {
 /** Where dropped pages would go: before the page at this index (length: at the end). */
 function indexAt(clientX: number, clientY: number): number {
   const box = content.getBoundingClientRect();
-  const rtl = getComputedStyle(scroller).direction === "rtl";
+  const rtl = getComputedStyle(content).direction === "rtl";
   const x = (rtl ? box.right - clientX : clientX - box.left) - start;
   const y = clientY - box.top - PAD;
   const pos = x / (boxW + GAP);
@@ -441,13 +441,14 @@ const sizeSetting = { value: 170 };
     </div>
   </div>
 
+  <!-- dir="ltr": the scrollbar stays on the right, like the page view's. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class={["scroller", { dragging }]} bind:this={scroller} bind:clientWidth={width} bind:clientHeight={height}
+  <div class={["scroller", { dragging }]} dir="ltr" bind:this={scroller} bind:clientWidth={width} bind:clientHeight={height}
     onscroll={() => (scrollTop = scroller.scrollTop)} {onpointermove} {onpointerup} onpointercancel={onpointerup}
     onpointerdown={(e) => {
       if (e.target === scroller || e.target === content) selected = new Set();
     }}>
-    <div class="content" bind:this={content} style:height="{totalHeight}px">
+    <div class="content" dir={i18n.dir} bind:this={content} style:height="{totalHeight}px">
       <!-- Cells are keyed by position, and a page's view is made anew when
            another page lands there: moving a drawn <canvas> in the DOM loses
            its pixels in WebKitGTK. Thumbnails come from the engine's cache. -->

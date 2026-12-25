@@ -64,6 +64,8 @@ CI (`.github/workflows/ci.yml`) runs them on Linux and Windows on every push to 
   The Arabic copy is the maintainer's voice; flag new Arabic wording for review.
 - **RTL is first-class:** CSS logical properties only (`inline`/`block`), icons that point
   somewhere get `flip-rtl`, mixed-direction text gets `dir="auto"`/`<bdi>`.
+  Scrollbars beside the document (side panels, page view, Organize) stay on the right in every
+  language: the scrolling element is `dir="ltr"` and its content gets `dir={i18n.dir}`.
 - **The name is always "PDFRivet"** in Latin letters, in every language.
 - **Keyboard shortcuts** match through `shortcutKey()` (`lib/keys.ts`) so they work on non-Latin layouts.
 - **Colours come from theme tokens** in `app/src/app.css` (Light, Dark, Black, System). No hard-coded colours.

@@ -138,36 +138,39 @@ function startsPage(i: number): boolean {
     </div>
   </div>
 
-  <div class="list">
-    {#if threads.length === 0}
-      <p class="empty">{store.loading ? i18n.t("comments-loading") : i18n.t("comments-empty")}</p>
-    {:else if shown.length === 0}
-      <p class="empty">
-        {i18n.t("comments-none-match")}
-        <button class="link" onclick={() => (filter = emptyFilter())}>{i18n.t("comments-clear-filter")}</button>
-      </p>
-    {:else}
-      {#each shown as thread, i (`${thread.page}/${thread.annotation.id}`)}
-        {#if startsPage(i)}
-          <h3>{i18n.t("page-n", { page: thread.page + 1 })}</h3>
+  <!-- dir="ltr": the scrollbar stays on the right, like the page view's. -->
+  <div class="scroller" dir="ltr">
+    <div class="list" dir={i18n.dir}>
+      {#if threads.length === 0}
+        <p class="empty">{store.loading ? i18n.t("comments-loading") : i18n.t("comments-empty")}</p>
+      {:else if shown.length === 0}
+        <p class="empty">
+          {i18n.t("comments-none-match")}
+          <button class="link" onclick={() => (filter = emptyFilter())}>{i18n.t("comments-clear-filter")}</button>
+        </p>
+      {:else}
+        {#each shown as thread, i (`${thread.page}/${thread.annotation.id}`)}
+          {#if startsPage(i)}
+            <h3>{i18n.t("page-n", { page: thread.page + 1 })}</h3>
+          {/if}
+          <CommentCard
+            {thread}
+            docId={tab.docId}
+            aspect={pageAspect(thread.page)}
+            selected={tab.selectedAnnotation?.page === thread.page && tab.selectedAnnotation.id === thread.annotation.id}
+            {canEdit}
+            {canReply}
+            onselect={() => select(thread)}
+            oncomment={(a: Annotation, text: string) => run(() => setComment(tab, thread.page, a, text))}
+            onreply={(text: string) => run(() => reply(tab, thread.page, thread.annotation, text))}
+            ondelete={(a: Annotation) => run(() => remove(tab, thread.page, a))}
+          />
+        {/each}
+        {#if store.loading}
+          <p class="empty">{i18n.t("comments-loading")}</p>
         {/if}
-        <CommentCard
-          {thread}
-          docId={tab.docId}
-          aspect={pageAspect(thread.page)}
-          selected={tab.selectedAnnotation?.page === thread.page && tab.selectedAnnotation.id === thread.annotation.id}
-          {canEdit}
-          {canReply}
-          onselect={() => select(thread)}
-          oncomment={(a: Annotation, text: string) => run(() => setComment(tab, thread.page, a, text))}
-          onreply={(text: string) => run(() => reply(tab, thread.page, thread.annotation, text))}
-          ondelete={(a: Annotation) => run(() => remove(tab, thread.page, a))}
-        />
-      {/each}
-      {#if store.loading}
-        <p class="empty">{i18n.t("comments-loading")}</p>
       {/if}
-    {/if}
+    </div>
   </div>
 </aside>
 
@@ -267,11 +270,13 @@ function startsPage(i: number): boolean {
     width: 100%;
     font-size: 12px;
   }
-  .list {
+  .scroller {
     flex: 1;
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;
+  }
+  .list {
     display: flex;
     flex-direction: column;
     gap: 8px;

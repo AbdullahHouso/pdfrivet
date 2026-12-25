@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## [Unreleased]
 
+### Fixed
+- In Arabic, the side panel's scrollbar no longer sits right next to the page's: both are on the right.
+
 ## [0.3.0] – 2026-10-19
 
 PDFRivet now works on whole files: organize, merge, split and extract pages, compress,

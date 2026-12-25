@@ -273,12 +273,15 @@ function onclickcapture(e: MouseEvent) {
   {:else if items.length === 0}
     <p class="empty">{i18n.t("bookmarks-empty")}</p>
   {:else}
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <ul class={["tree", { dragging: drag?.moving }]} role="tree" aria-label={i18n.t("bookmarks")} bind:this={list} onclickcapture={onclickcapture}>
-      {#each items as item (item.key)}
-        <BookmarkNode {item} depth={0} {tree} />
-      {/each}
-    </ul>
+    <!-- dir="ltr": the scrollbar stays on the right, like the page view's. -->
+    <div class="scroller" dir="ltr">
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <ul class={["tree", { dragging: drag?.moving }]} role="tree" dir={i18n.dir} aria-label={i18n.t("bookmarks")} bind:this={list} onclickcapture={onclickcapture}>
+        {#each items as item (item.key)}
+          <BookmarkNode {item} depth={0} {tree} />
+        {/each}
+      </ul>
+    </div>
   {/if}
 </div>
 
@@ -313,10 +316,12 @@ function onclickcapture(e: MouseEvent) {
     width: 16px;
     height: 16px;
   }
-  .tree {
+  .scroller {
     flex: 1;
     min-height: 0;
     overflow: auto;
+  }
+  .tree {
     list-style: none;
     margin: 0;
     padding: 8px;

@@ -46,15 +46,17 @@ $effect(() => {
   <p class="summary" aria-live="polite">
     {i18n.t("search-results", { total: search.hits.length })}{search.running ? "…" : ""}
   </p>
+  <!-- dir="ltr": the scrollbar stays on the right, like the page view's. -->
   <div
     class="results"
+    dir="ltr"
     role="listbox"
     aria-label={i18n.t("search-show-all")}
     bind:this={scroller}
     bind:clientHeight={viewportHeight}
     onscroll={() => scroller && (scrollTop = scroller.scrollTop)}
   >
-    <div class="spacer" style:height="{search.hits.length * ROW}px">
+    <div class="spacer" dir={i18n.dir} style:height="{search.hits.length * ROW}px">
       {#each search.hits.slice(first, last) as hit, i (first + i)}
         {const index = $derived(first + i)}
         <button

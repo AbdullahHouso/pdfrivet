@@ -147,9 +147,10 @@ $effect(() => {
       </button>
     </div>
   {/if}
-  <div class="thumbs" bind:this={scroller} bind:clientHeight={viewportHeight} bind:clientWidth={paneWidth}
+  <!-- dir="ltr": the scrollbar stays on the right, like the page view's. -->
+  <div class="thumbs" dir="ltr" bind:this={scroller} bind:clientHeight={viewportHeight} bind:clientWidth={paneWidth}
     {onscroll}>
-    <div class="content" style:height="{layout.totalHeight}px">
+    <div class="content" dir={i18n.dir} style:height="{layout.totalHeight}px">
       {#if paneWidth > 0}
         {#each { length: Math.max(0, range[1] - range[0] + 1) } as _, i (range[0] + i)}
           {const index = $derived(range[0] + i)}
