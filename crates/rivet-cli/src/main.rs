@@ -5,7 +5,7 @@ use std::{fs::File, io::BufWriter, path::PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use rivet_core::Pdf;
+use rivet_core::{Pdf, textedit};
 
 #[derive(Parser)]
 #[command(version, about = "Rivet PDF command-line tool")]
@@ -37,6 +37,16 @@ enum Command {
         #[arg(long, default_value_t = 2.0)]
         scale: f32,
     },
+    /// List the lines of text on a page (1-based), with their fonts.
+    TextLines { file: PathBuf, page: u32 },
+    /// Write other text instead of a line (numbered as in `text-lines`).
+    EditLine {
+        file: PathBuf,
+        page: u32,
+        line: usize,
+        text: String,
+        output: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -48,7 +58,46 @@ fn main() -> Result<()> {
     });
     let pdf = Pdf::load(&pdfium_dir)?;
 
+    let page_index = |page: u32| page.checked_sub(1).context("pages are numbered from 1");
     match cli.command {
+        Command::TextLines { file, page } => {
+            let found = textedit::text_lines(&std::fs::read(file)?, page_index(page)?)?;
+            for (i, line) in found.lines.iter().enumerate() {
+                let font = &line.font;
+                println!(
+                    "{:>3}  {}\n     {:.1} pt at ({:.0}, {:.0}), {} | {} -> {}, {}",
+                    i + 1,
+                    line.text,
+                    line.size,
+                    line.start.0,
+                    line.start.1,
+                    if line.rtl { "rtl" } else { "ltr" },
+                    font.raw_name,
+                    font.family.as_deref().unwrap_or("(name says nothing)"),
+                    match &font.installed {
+                        Some(family) => format!("installed as {family}"),
+                        None => "not installed".to_owned(),
+                    },
+                );
+            }
+            for (why, count) in &found.skipped {
+                println!("skipped {count} text operators: {why}");
+            }
+            println!("{} drawn objects", found.objects);
+        }
+        Command::EditLine {
+            file,
+            page,
+            line,
+            text,
+            output,
+        } => {
+            let line = line.checked_sub(1).context("lines are numbered from 1")?;
+            let (bytes, font) =
+                textedit::replace_line(&std::fs::read(file)?, page_index(page)?, line, &text)?;
+            std::fs::write(&output, bytes)?;
+            println!("Wrote {} (font: {font:?})", output.display());
+        }
         Command::Info { file } => {
             let info = pdf.open(&file, None)?.info()?;
             println!("Title:  {}", info.title.as_deref().unwrap_or("-"));

@@ -286,7 +286,7 @@ fn choose_fonts(text: &str, fonts: &[Arc<LoadedFont>]) -> Vec<usize> {
 }
 
 /// Combining marks (Arabic harakat, accents) and joiners.
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     matches!(c as u32,
         0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED
         | 0x08D3..=0x08FF | 0x200C | 0x200D | 0xFE20..=0xFE2F)
@@ -516,6 +516,34 @@ impl Layout {
             let _ = glyph.draw((Size::unscaled(), location), &mut pen);
         }
         out
+    }
+
+    /// The characters each glyph stands for. A cluster's characters go to its
+    /// widest glyph (the letter), and its other glyphs (marks) get none.
+    pub(crate) fn glyph_texts(&self) -> Vec<String> {
+        let mut starts: Vec<usize> = self.glyphs.iter().map(|g| g.cluster).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let mut bearers: Vec<Option<usize>> = vec![None; starts.len()];
+        let place = |cluster: usize| starts.binary_search(&cluster).unwrap_or(0);
+        for (i, g) in self.glyphs.iter().enumerate() {
+            let bearer = &mut bearers[place(g.cluster)];
+            if bearer.is_none_or(|b| self.glyphs[b].advance < g.advance) {
+                *bearer = Some(i);
+            }
+        }
+        self.glyphs
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let at = place(g.cluster);
+                if bearers[at] != Some(i) {
+                    return String::new();
+                }
+                let end = starts.get(at + 1).copied().unwrap_or(self.text.len());
+                self.text.get(g.cluster..end).unwrap_or_default().to_owned()
+            })
+            .collect()
     }
 
     /// The text needs thickened outlines (bold asked for, no bold face).

@@ -218,7 +218,7 @@ fn mark_typewriters(doc: &mut Document, key: &[u8]) {
 }
 
 /// A PDF text string as text: UTF-16 with a byte order mark, or single bytes.
-fn decode_text(bytes: &[u8]) -> String {
+pub(crate) fn decode_text(bytes: &[u8]) -> String {
     match bytes.strip_prefix(&[0xFE, 0xFF]) {
         Some(utf16) => {
             let units: Vec<u16> = utf16

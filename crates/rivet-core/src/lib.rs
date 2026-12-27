@@ -36,6 +36,7 @@ mod repair;
 mod rights;
 mod search;
 mod text;
+pub mod textedit;
 mod textlayout;
 mod textstrings;
 

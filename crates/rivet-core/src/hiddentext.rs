@@ -135,7 +135,7 @@ fn add_font(doc: &mut lopdf::Document, texts: &[(usize, &str)], widths: &[f32]) 
 
 /// Adds `font` to a page's fonts as `name`. A page that takes its resources
 /// from the page tree gets its own copy of them first.
-fn add_to_resources(
+pub(crate) fn add_to_resources(
     doc: &mut lopdf::Document,
     page_id: ObjectId,
     name: &str,

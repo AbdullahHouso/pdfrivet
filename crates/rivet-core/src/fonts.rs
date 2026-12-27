@@ -103,11 +103,21 @@ impl LoadedFont {
         Some(font)
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         match &self.data {
             FontData::Static(b) => b,
             FontData::Owned(b) => b,
         }
+    }
+
+    /// Its place in a font collection file.
+    pub(crate) fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// The weight set on a variable font.
+    pub(crate) fn weight(&self) -> Option<f32> {
+        self.weight
     }
 
     fn try_font_ref(&self) -> Option<FontRef<'_>> {
@@ -166,6 +176,8 @@ const BUNDLED: [&str; 2] = ["Rubik", "Amiri"];
 /// One face of an installed font.
 struct SystemFace {
     family: String,
+    /// Its name for programs ("TimesNewRomanPS-BoldMT"), which PDFs use.
+    postscript: Option<String>,
     path: PathBuf,
     index: u32,
     weight: f32,
@@ -271,6 +283,7 @@ fn scan_file(path: &std::path::Path, out: &mut Vec<SystemFace>) {
         let attributes = font.attributes();
         out.push(SystemFace {
             family,
+            postscript: name(StringId::POSTSCRIPT_NAME),
             path: path.to_owned(),
             index,
             weight: attributes.weight.value(),
@@ -322,6 +335,36 @@ pub(crate) fn find_installed(family: &str) -> Option<Arc<LoadedFont>> {
         f.insert(key, font.clone());
     }
     font
+}
+
+/// The installed face a PDF names: by its PostScript name, or by family and
+/// style. Returns the family's own name with it.
+pub(crate) fn find_named(
+    postscript: &str,
+    family: Option<&str>,
+    bold: bool,
+    italic: bool,
+) -> Option<(String, Arc<LoadedFont>)> {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = family.map(plain);
+    let face = system()
+        .iter()
+        .find(|f| f.postscript.as_deref() == Some(postscript))
+        .or_else(|| {
+            system()
+                .iter()
+                .filter(|f| wanted.as_deref() == Some(plain(&f.family).as_str()))
+                .min_by_key(|f| ((f.weight >= 600.0) != bold, f.italic != italic))
+        })?;
+    let data = std::fs::read(&face.path).ok()?;
+    let thicken = bold && face.weight < 600.0;
+    let font = LoadedFont::new(FontData::Owned(Arc::new(data)), face.index, None, thicken)?;
+    Some((face.family.clone(), Arc::new(font)))
 }
 
 /// A font from a font program's bytes (one embedded in a PDF), if it can be
