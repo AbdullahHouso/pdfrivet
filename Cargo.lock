@@ -3399,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gtk",
  "image",
@@ -3428,7 +3428,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3438,7 +3438,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.4",
  "harfrust",
@@ -5853,7 +5853,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "flate2",

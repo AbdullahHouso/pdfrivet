@@ -10,9 +10,10 @@
 > (organize, merge, split, extract, flatten), compress, password protection, repair,
 > conversion to and from images and web pages, and two files side by side.
 
-## What it can do (0.3)
+## What it can do (0.4)
 
 - **Select, copy and search** text, with Arabic-aware search (diacritics, letter forms, digits)
+- **Edit text** already on a page, a paragraph or a line at a time, Arabic included
 - **Annotate**: highlight, underline, strike out, pen, shapes, lines and arrows, sticky notes, eraser, undo and redo
 - **Write on pages** with text boxes in any font, with Arabic shaped and ordered correctly
 - **Sign** with a drawn signature or one from a photo, saved for next time
@@ -32,7 +33,7 @@
 - **Fill in forms** (text fields, checkboxes, radio buttons, drop-downs) and **save**, including over the open file
 - Clickable **links** inside documents
 - **Password-protected** PDFs
-- **Recent files** that reopen where you left off
+- **Recent files** that reopen where you left off, and your **PDF folders** on the start page, with search by name, moving and renaming
 - **Document properties**: see a file's details and edit its title, author, subject and keywords
 - **Updates from inside the app**, signed so only genuine releases install
 - **Multilingual interface** with full right-to-left support, light and dark themes

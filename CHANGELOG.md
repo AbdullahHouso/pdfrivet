@@ -7,11 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## [Unreleased]
 
+## [0.4.0] – 2026-12-28
+
+PDFRivet now edits the text already in a PDF, keeps your PDF folders on the start page, and
+lets you select several annotations at once.
+
 ### Edit text
 - Edit text already in a PDF (pencil → Edit text, or E): click a paragraph, type, and press Enter. Words move between its lines as the text gets longer or shorter, and Shift+Enter starts a new line. Choose Line in the bar to change a single line and leave the others alone. Only the words you change are touched; the rest of the page stays exactly as it was. Works for Arabic and other right-to-left text, with undo.
 - New words use the document's own font when it has the letters, or the same font from your computer. If neither is there, PDFRivet names the missing font and the one it will use instead, and lets you pick another.
 - If the longer text doesn't fit above what's below it, you can shrink it or keep its size. Digitally signed documents get a warning first, as any change breaks the signature.
-- Not yet: moving what's below a paragraph out of its way, scanned pages, and password-protected files.
 
 ### Folders
 - The start page has your folders: add the ones you keep PDFs in (Add folder…, or drop them on the window) and they're there every time you open PDFRivet, with their subfolders and how many PDFs each has. Folders without any PDF are left out, and a search box finds files by name in all of them, whatever the Arabic diacritics or letter variants (أ, ا).
@@ -24,6 +28,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ### Fixed
 - After applying redactions, selecting text on the page no longer uses the old text.
 - In Arabic, the side panel's scrollbar no longer sits right next to the page's: both are on the right.
+
+### Good to know
+- Editing text doesn't move what's below a paragraph out of its way yet, and doesn't work on scanned pages or password-protected files.
+- Moving and renaming on the start page is for PDF files, not whole folders. The search there looks at file names, not inside the files.
 
 ## [0.3.0] – 2026-10-19
 
