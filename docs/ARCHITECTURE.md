@@ -464,3 +464,28 @@ Rust types marked `#[derive(TS)]` are exported to `app/src/lib/bindings/` when
   On Windows the NSIS installer runs in passive mode (progress bar only, per-user, no admin
   prompt) and starts the new version; on Linux the AppImage is replaced (a `.deb` install asks
   for the admin password through pkexec); on macOS the `.app` is replaced.
+
+## Editing text that is already on a page
+
+Not in the app yet: `rivet-cli text-lines`, `edit-line` and `render --lines` try it out.
+PDFium writes pages back lossily and doesn't shape text, so `textedit/` edits the page's content
+itself, with lopdf.
+
+- **Reading** (`textedit::text_lines`): `content.rs` reads the operators with their place in the
+  bytes; `parts.rs` finds the streams a page is drawn from (its own, and groups: form XObjects);
+  `lines.rs` follows them the way a reader does, to know where each glyph lands, and gathers glyphs
+  on one baseline into lines, cut at wide gaps and at table rules. Small raised and lowered text
+  joins its line ("x²"). Right-to-left text is put back into reading order. Invisible text (what a
+  scanner recognized) is left out.
+- **Fonts** (`pdffont.rs`): what each code means and how wide it is. Shapes the file doesn't name
+  read as U+FFFD. Type 3 fonts and predefined CJK encodings can't be read; `skipped` counts them.
+- **Alignment** (`align.rs`): PDFs don't say it. It's guessed from the lines above and below, the
+  box or cell around the line, and the page, and decides what stays in place when a line gets
+  longer or shorter.
+- **For the UI** (`Document::editable_lines`, `view.rs`): PDFium copies the page alone into a new
+  file, which is then read. That has the unsaved changes, works for protected files, and takes the
+  same time in big files. Colours come from PDFium, which knows every colour space.
+- **Replacing** (`textedit::replace_line`): the operators of the old line only move the pen; the new
+  text goes before the first of them; every other byte is kept. A group other pages draw too is
+  copied first, so only this page changes. New text uses the file's font if it has every letter,
+  else the same font from this computer, else a bundled one (`embed.rs` embeds just the glyphs).

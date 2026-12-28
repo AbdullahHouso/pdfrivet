@@ -237,6 +237,33 @@ impl<'p> TextPage<'p> {
         unsafe { self.bindings.FPDFText_IsGenerated(self.handle, index) == 1 }
     }
 
+    /// Where a character is drawn from, in PDF points.
+    pub fn origin(&self, index: i32) -> Option<(f32, f32)> {
+        let (mut x, mut y) = (0.0, 0.0);
+        // SAFETY: valid handle; `x` and `y` are writable for the call.
+        let ok = unsafe {
+            self.bindings
+                .FPDFText_GetCharOrigin(self.handle, index, &mut x, &mut y)
+        };
+        (ok != 0).then_some((x as f32, y as f32))
+    }
+
+    /// The colour a character is filled with.
+    pub fn fill(&self, index: i32) -> Option<crate::Color> {
+        let (mut r, mut g, mut b, mut a) = (0, 0, 0, 0);
+        // SAFETY: valid handle; the four values are writable for the call.
+        let ok = unsafe {
+            self.bindings
+                .FPDFText_GetFillColor(self.handle, index, &mut r, &mut g, &mut b, &mut a)
+        };
+        let part = |v: u32| v.min(255) as u8;
+        (ok != 0).then_some(crate::Color {
+            r: part(r),
+            g: part(g),
+            b: part(b),
+        })
+    }
+
     /// The loose box of a character in PDF points: (left, bottom, right, top).
     pub fn loose_box(&self, index: i32) -> Option<(f32, f32, f32, f32)> {
         let mut rect = FS_RECTF {

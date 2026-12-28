@@ -17,7 +17,7 @@ pub(super) enum Operand {
 }
 
 /// An operator with its operands.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Op {
     pub name: Vec<u8>,
     pub args: Vec<Operand>,

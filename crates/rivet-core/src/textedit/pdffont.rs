@@ -22,7 +22,9 @@ pub(super) struct PageFont {
     pub code_bytes: usize,
     /// Only some of the font's glyphs are in the file.
     pub subset: bool,
-    pub embedded: bool,
+    /// How far letters reach above and below the baseline, in font sizes.
+    pub ascent: f32,
+    pub descent: f32,
     widths: HashMap<u32, f32>,
     default_width: f32,
     text: HashMap<u32, String>,
@@ -113,12 +115,11 @@ impl PageFont {
         } else {
             default_width = number(descriptor.as_ref(), b"MissingWidth").unwrap_or(0.0);
             let first = number(Some(dict), b"FirstChar").unwrap_or(0.0) as u32;
-            let Some(Object::Array(items)) = get(dict, b"Widths") else {
-                return Err("no widths (a standard font)");
-            };
-            for (i, item) in items.iter().take(256).enumerate() {
-                if let Ok(w) = doc.dereference(item).and_then(|(_, o)| o.as_float()) {
-                    widths.insert(first + i as u32, w);
+            if let Some(Object::Array(items)) = get(dict, b"Widths") {
+                for (i, item) in items.iter().take(256).enumerate() {
+                    if let Ok(w) = doc.dereference(item).and_then(|(_, o)| o.as_float()) {
+                        widths.insert(first + i as u32, w);
+                    }
                 }
             }
         }
@@ -142,6 +143,15 @@ impl PageFont {
         {
             text.extend(read_to_unicode(&map));
         }
+        // The standard fonts may leave their widths out: every reader knows them.
+        if !composite && widths.is_empty() {
+            let standard = standard_widths(&name).ok_or("no widths")?;
+            for (&code, shown) in &text {
+                if let Some(&w) = shown.chars().next().and_then(|c| standard.get(&c)) {
+                    widths.insert(code, w);
+                }
+            }
+        }
         // Some programs write "unknown" for shapes they can't name (ligatures).
         text.retain(|_, t| !t.is_empty() && !t.contains(['\u{FFFD}', '\0']));
 
@@ -158,9 +168,18 @@ impl PageFont {
             })
             .flatten();
 
+        // Files get these wrong often enough to keep them within reason.
+        let reach = |key: &[u8], usual: f32, least: f32, most: f32| {
+            let found = number(descriptor.as_ref(), key).map_or(0.0, |n| n.abs() / 1000.0);
+            if found == 0.0 { usual } else { found }.clamp(least, most)
+        };
+        let ascent = reach(b"Ascent", 0.9, 0.7, 1.2);
+        let descent = reach(b"Descent", 0.25, 0.2, 0.6);
+
         Ok(Self {
+            ascent,
+            descent,
             subset: raw_name.as_bytes().get(6) == Some(&b'+'),
-            embedded: program.is_some(),
             raw_name,
             serif: flags & (1 << 1) != 0,
             name,
@@ -230,6 +249,34 @@ impl PageFont {
             })
             .collect()
     }
+}
+
+/// The widths of a standard font (or a common name for one), by character.
+fn standard_widths(name: &FontName) -> Option<HashMap<char, f32>> {
+    const WIDTHS: &str = include_str!("standard_widths.txt");
+    let family = name.family.as_deref()?;
+    let column = match (family, name.bold, name.italic) {
+        ("Courier" | "Courier New", ..) => None,
+        ("Helvetica" | "Arial", bold, _) => Some(usize::from(bold)),
+        ("Times" | "Times New Roman", bold, italic) => {
+            Some(2 + usize::from(bold) + 2 * usize::from(italic))
+        }
+        _ => return None,
+    };
+    Some(
+        WIDTHS
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ');
+                let c = char::from_u32(u32::from_str_radix(parts.next()?, 16).ok()?)?;
+                let width = match column {
+                    Some(column) => parts.nth(column)?.parse().ok()?,
+                    None => 600.0,
+                };
+                Some((c, width))
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn code_to_bytes(code: u32, bytes: usize) -> Vec<u8> {
@@ -475,6 +522,18 @@ mod tests {
             [Some("A"), Some("B"), Some("C")]
         );
         assert_eq!([text(0x10), text(0x11)], [Some("X"), Some("YY")]);
+    }
+
+    #[test]
+    fn knows_the_standard_fonts() {
+        let width = |raw: &str, c| standard_widths(&FontName::parse(raw)).map(|w| w[&c]);
+        assert_eq!(width("Helvetica", 'A'), Some(667.0));
+        assert_eq!(width("Helvetica-BoldOblique", 'A'), Some(722.0));
+        assert_eq!(width("Times-Roman", 'A'), Some(722.0));
+        assert_eq!(width("Times-Italic", 'A'), Some(611.0));
+        assert_eq!(width("Times-BoldItalic", 'A'), Some(667.0));
+        assert_eq!(width("CourierNewPSMT", 'A'), Some(600.0));
+        assert_eq!(width("ZapfDingbats", 'A'), None);
     }
 
     #[test]

@@ -398,6 +398,11 @@ impl Engine {
         })
     }
 
+    /// The lines of text on a page that can be edited, with their fonts.
+    pub fn editable_lines(&self, doc: DocId, page: u32) -> Result<crate::textedit::EditablePage> {
+        self.task(move |w| w.doc(doc)?.editable_lines(page))
+    }
+
     /// The document with all its changes, as saving would write it.
     pub fn final_bytes(&self, doc: DocId) -> Result<Vec<u8>> {
         self.task(move |w| w.doc_mut(doc)?.final_bytes().map(|(bytes, _)| bytes))

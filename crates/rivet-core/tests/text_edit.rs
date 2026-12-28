@@ -4,11 +4,15 @@ mod common;
 
 use common::{fixture, page_text, pdf, serial, temp_dir};
 use lopdf::{Dictionary, Document, Object, Stream, dictionary};
-use rivet_core::textedit::{self, NewFont, PageLines, TextLine};
-use rivet_core::{RenderedPage, Rotation};
+use rivet_core::textedit::{self, LineAlign, NewFont, PageLines, Script, TextLine};
+use rivet_core::{Color, RenderedPage, Rotation};
 
 fn lines(bytes: &[u8]) -> Vec<String> {
-    let read = textedit::text_lines(bytes, 0).unwrap();
+    lines_of(bytes, 0)
+}
+
+fn lines_of(bytes: &[u8], page: u32) -> Vec<String> {
+    let read = textedit::text_lines(bytes, page).unwrap();
     read.lines.into_iter().map(|l| l.text).collect()
 }
 
@@ -223,6 +227,227 @@ fn follows_and_drops_actual_text() {
     assert!(!String::from_utf8_lossy(&content).contains("ActualText"));
 }
 
+/// `page_with` content on each of `pages` pages, which all draw the group
+/// (form XObject) `Fm` with content `group`.
+fn pages_with_group(content: &str, group: &str, pages: usize) -> Vec<u8> {
+    let mut doc = Document::load_mem(&page_with(content)).unwrap();
+    let first = doc.get_pages()[&1];
+    let resources = doc
+        .get_dictionary(first)
+        .unwrap()
+        .get(b"Resources")
+        .unwrap()
+        .clone();
+    let form = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 400.into(), 400.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 10.into(), 0.into()],
+            "Resources" => resources,
+        },
+        group.into(),
+    ));
+    let page = doc.get_dictionary_mut(first).unwrap();
+    let resources = page.get_mut(b"Resources").unwrap().as_dict_mut().unwrap();
+    resources.set("XObject", dictionary! { "Fm" => form });
+    let page = page.clone();
+    let tree = page.get(b"Parent").unwrap().as_reference().unwrap();
+    for _ in 1..pages {
+        let more = doc.add_object(page.clone());
+        let tree = doc.get_dictionary_mut(tree).unwrap();
+        tree.get_mut(b"Kids")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(more.into());
+    }
+    let tree = doc.get_dictionary_mut(tree).unwrap();
+    tree.set("Count", pages as i64);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Whether any stream of the file draws `text`, spelled out in its content.
+fn file_draws(bytes: &[u8], text: &str) -> bool {
+    let doc = Document::load_mem(bytes).unwrap();
+    doc.objects.values().any(|o| {
+        let content = o.as_stream().ok().and_then(|s| s.get_plain_content().ok());
+        content.is_some_and(|c| String::from_utf8_lossy(&c).contains(text))
+    })
+}
+
+#[test]
+fn changes_text_in_a_group_on_its_page_only() {
+    let _serial = serial();
+    let body = "BT /F1 10 Tf 20 200 Td (Body) Tj ET q 1 0 0 1 0 5 cm /Fm Do Q";
+    let group = "BT /F1 10 Tf 20 300 Td (Header) Tj ET";
+    for new in ["Changed", "عنوان"] {
+        let before = pages_with_group(body, group, 2);
+        assert_eq!(lines(&before), ["Body", "Header"]);
+        let old = textedit::text_lines(&before, 0).unwrap().lines[1].clone();
+        assert_eq!(old.start, (30.0, 305.0));
+        let (after, _) = textedit::replace_line(&before, 0, 1, new).unwrap();
+        assert_eq!(lines(&after), ["Body", new]);
+        let other = textedit::text_lines(&after, 1).unwrap().lines;
+        assert_eq!(other[1].text, "Header");
+        let (_, text) = shown("group.pdf", &after);
+        assert!(text.contains("Body") && !text.contains("Header"), "{text}");
+        // Changed again, and the body of the same page.
+        let (again, _) = textedit::replace_line(&after, 0, 1, "Twice").unwrap();
+        let (again, _) = textedit::replace_line(&again, 0, 0, "Text").unwrap();
+        assert_eq!(lines(&again), ["Text", "Twice"]);
+
+        // Drawn by one page only, the old text leaves the file.
+        let before = pages_with_group(body, group, 1);
+        let (after, _) = textedit::replace_line(&before, 0, 1, new).unwrap();
+        assert_eq!(lines(&after), ["Body", new]);
+        assert!(file_draws(&before, "Header") && !file_draws(&after, "Header"));
+    }
+}
+
+/// The same group twice on a page: one of them changes.
+#[test]
+fn changes_one_of_two_equal_groups() {
+    let body = "/Fm Do q 1 0 0 1 0 -100 cm /Fm Do Q";
+    let before = pages_with_group(body, "BT /F1 10 Tf 20 300 Td (Same) Tj ET", 1);
+    let (after, _) = textedit::replace_line(&before, 0, 1, "Other").unwrap();
+    assert_eq!(lines(&after), ["Same", "Other"]);
+}
+
+#[test]
+fn reads_raised_text_as_part_of_its_line() {
+    let before = page_with(
+        "BT /F1 10 Tf 20 200 Td (x) Tj /F1 6 Tf 4 Ts (2) Tj /F1 10 Tf 0 Ts ( + y) Tj \
+         /F1 6 Tf -2 Ts (10) Tj ET BT /F1 6 Tf 20 180 Td (Small print) Tj ET",
+    );
+    let read = textedit::text_lines(&before, 0).unwrap().lines;
+    assert_eq!(read[0].text, "x² + y₁₀");
+    assert_eq!(read[1].text, "Small print");
+    let runs: Vec<_> = read[0]
+        .runs
+        .iter()
+        .map(|r| (r.text.as_str(), r.script))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("x", Script::Normal),
+            ("²", Script::Raised),
+            (" + y", Script::Normal),
+            ("₁₀", Script::Lowered)
+        ]
+    );
+    // All of it goes, and the new text sits on the line.
+    let (after, _) = textedit::replace_line(&before, 0, 0, "z").unwrap();
+    let now = textedit::text_lines(&after, 0).unwrap().lines;
+    assert_eq!(now.len(), 2);
+    assert_eq!((now[0].text.as_str(), now[0].start), ("z", (20.0, 200.0)));
+}
+
+#[test]
+fn leaves_invisible_and_doubled_text_out() {
+    let before = page_with(
+        "BT 3 Tr /F1 10 Tf 20 300 Td (Scanned) Tj 0 Tr ( seen) Tj ET \
+         BT /F1 10 Tf 20 200 Td (Bold) Tj ET BT /F1 10 Tf 20.3 200 Td (Bold) Tj ET",
+    );
+    let read = textedit::text_lines(&before, 0).unwrap();
+    assert_eq!(read.hidden, 1);
+    let texts: Vec<_> = read.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["seen", "Bold"]);
+    // Both copies go.
+    let (after, _) = textedit::replace_line(&before, 0, 1, "").unwrap();
+    assert_eq!(lines(&after), ["seen"]);
+}
+
+/// Neighbouring cells stay apart though their texts nearly meet at the rule; a
+/// highlighted word doesn't cut its line.
+#[test]
+fn rules_separate_cells() {
+    let before = page_with(
+        "150 190 m 150 215 l S BT /F1 10 Tf 122 200 Td (Cells) Tj 32 0 Td (meet) Tj ET \
+         122 95 25 14 re f BT /F1 10 Tf 122 100 Td (Words) Tj 30 0 Td (meet) Tj ET",
+    );
+    assert_eq!(lines(&before), ["Cells", "meet", "Words meet"]);
+}
+
+#[test]
+fn keeps_a_centred_line_centred() {
+    // Three lines around x = 200 (letters are half their size wide).
+    let before = page_with(
+        "BT /F1 10 Tf 150 200 Td (Twenty letters long.) Tj 25 -14 Td (Ten letter) Tj \
+         -10 -14 Td (Fourteen of em) Tj ET",
+    );
+    let read = textedit::text_lines(&before, 0).unwrap().lines;
+    assert!(
+        read.iter().all(|l| l.align == LineAlign::Center),
+        "{read:?}"
+    );
+    for new in ["Word", "كلمة"] {
+        let (after, _) = textedit::replace_line(&before, 0, 1, new).unwrap();
+        let now = textedit::text_lines(&after, 0).unwrap().lines;
+        assert_eq!(now[1].text, new);
+        let middle = (now[1].start.0 + now[1].end.0) / 2.0;
+        assert!((middle - 200.0).abs() < 0.3, "{:?}", now[1]);
+    }
+}
+
+/// `forms.pdf` uses standard fonts without saying how wide their letters are;
+/// PDFium knows it too.
+#[test]
+fn knows_how_wide_standard_fonts_are() {
+    let _serial = serial();
+    let path = fixture("forms.pdf");
+    let read = textedit::text_lines(&std::fs::read(&path).unwrap(), 0).unwrap();
+    assert!(read.skipped.is_empty() && !read.lines.is_empty());
+    let doc = pdf().open(&path, None).unwrap();
+    let chars = doc.page_text(0).unwrap().chars;
+    let width = doc.page_size(0).unwrap().width;
+    for line in &read.lines {
+        let near = chars
+            .iter()
+            .any(|c| (c.right * width - line.end.0).abs() < 0.5);
+        assert!(near, "no character ends where {line:?} does");
+    }
+}
+
+/// What the app sees: the page as it's shown (turned pages too, and pages of
+/// protected files), with colours.
+#[test]
+fn gives_the_app_lines_in_place_and_in_colour() {
+    let _serial = serial();
+    let content = "BT 1 0 0 rg /F1 10 Tf 20 200 Td (Red ) Tj 0 0 1 rg (blue) Tj ET";
+    let path = temp_dir("text-edit-view").join("page.pdf");
+    std::fs::write(&path, page_with(content)).unwrap();
+    let mut doc = pdf().open(&path, None).unwrap();
+    let line = doc.editable_lines(0).unwrap().lines.remove(0);
+    let color = |r, g, b| Some(Color { r, g, b });
+    let runs: Vec<_> = line
+        .runs
+        .iter()
+        .map(|r| (r.text.as_str(), r.color))
+        .collect();
+    assert_eq!(
+        runs,
+        [("Red ", color(255, 0, 0)), ("blue", color(0, 0, 255))]
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < 0.002;
+    let [top_left, top_right, _, bottom_left] = line.corners;
+    assert!(near(top_left.x, 0.05) && near(top_right.x, 0.15));
+    let baseline = top_left.y + (bottom_left.y - top_left.y) * line.baseline;
+    assert!(near(baseline, 0.5), "{baseline}");
+
+    // Turned a quarter clockwise, the text runs down the page.
+    doc.rotate_pages(&[0], 1).unwrap();
+    let line = doc.editable_lines(0).unwrap().lines.remove(0);
+    let [top_left, top_right, _, bottom_left] = line.corners;
+    assert!(near(top_left.y, 0.05) && near(top_right.y, 0.15));
+    assert!(bottom_left.x < top_left.x);
+
+    let doc = pdf().open(&fixture("password.pdf"), Some("rivet")).unwrap();
+    assert!(!doc.editable_lines(0).unwrap().lines.is_empty());
+}
+
 /// Changes a sample of the lines of every PDF in `tests/private/` (real files,
 /// never committed) and checks that all other lines stay as they were. Run
 /// with `--ignored --nocapture`; prints counts only, never the files' text.
@@ -235,6 +460,28 @@ fn real_files_keep_their_other_lines() {
         .map(|f| f.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "pdf"))
         .collect();
+    // Every letter PDFium finds is in some line.
+    let _serial = serial();
+    for path in &files {
+        let bytes = std::fs::read(path).unwrap();
+        let doc = pdf().open(path, None).unwrap();
+        // (PDFium leaves out some of the strokes that stretch words, and
+        // gives some vowel signs twice.)
+        let letter = |c: &char| c.is_alphanumeric() && !matches!(c, 'ـ' | '\u{64B}'..='\u{652}');
+        let count = |text: &str| text.chars().filter(letter).count();
+        let missing: Vec<_> = (0..doc.page_count())
+            .filter_map(|page| {
+                let ours: usize = lines_of(&bytes, page).iter().map(|l| count(l)).sum();
+                let theirs = count(&page_text(&doc, page));
+                (ours.abs_diff(theirs) * 100 > theirs).then_some((page + 1, ours, theirs))
+            })
+            .collect();
+        println!(
+            "{}: pages where the letters read differ from PDFium's by over 1% (page, ours, \
+             PDFium's): {missing:?}",
+            path.file_name().unwrap().to_string_lossy()
+        );
+    }
     std::thread::scope(|threads| {
         for path in &files {
             threads.spawn(move || check_real_file(path));
@@ -250,6 +497,14 @@ fn check_real_file(path: &std::path::Path) {
     for page in 0..pages {
         let read = textedit::text_lines(&before, page).unwrap();
         total += read.lines.len();
+        for line in &read.lines {
+            let runs: String = line.runs.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(
+                runs.trim_end(),
+                line.text.trim_end(),
+                "the runs are the line"
+            );
+        }
         unclear += read
             .lines
             .iter()

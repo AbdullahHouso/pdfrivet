@@ -85,7 +85,7 @@ pub(crate) fn add(bytes: &[u8], drawn: &[(u32, Vec<DrawnText>)]) -> Option<Vec<u
         .collect();
     for (page_id, text) in contents {
         for (i, &font) in fonts.iter().enumerate() {
-            add_to_resources(&mut doc, page_id, &format!("{FONT_NAME}{i}"), font)?;
+            add_to_resources(&mut doc, page_id, b"Font", &format!("{FONT_NAME}{i}"), font)?;
         }
         let content = format!("Q\nq BT 3 Tr\n{text}ET Q\n");
         wrap_contents(&mut doc, page_id, content.into_bytes())?;
@@ -133,43 +133,43 @@ fn add_font(doc: &mut lopdf::Document, texts: &[(usize, &str)], widths: &[f32]) 
     })
 }
 
-/// Adds `font` to a page's fonts as `name`. A page that takes its resources
+/// Adds `object` to a page's resources of a `kind` ("Font", "XObject") as
+/// `name`; also to a group's (form XObject). A page that takes its resources
 /// from the page tree gets its own copy of them first.
 pub(crate) fn add_to_resources(
     doc: &mut lopdf::Document,
     page_id: ObjectId,
+    kind: &[u8],
     name: &str,
-    font: ObjectId,
+    object: ObjectId,
 ) -> Option<()> {
-    let resources_id = match doc.get_dictionary(page_id).ok()?.get(b"Resources") {
+    let resources_id = match dictionary(doc, page_id)?.get(b"Resources") {
         Ok(Object::Reference(id)) => Some(*id),
         Ok(Object::Dictionary(_)) => None,
         _ => {
             let inherited = inherited_resources(doc, page_id).unwrap_or_default();
-            doc.get_dictionary_mut(page_id)
-                .ok()?
-                .set("Resources", inherited);
+            dictionary(doc, page_id)?.set("Resources", inherited);
             None
         }
     };
-    // The fonts may be the page's own dictionary, or one shared with other pages.
-    let fonts_id = match resources(doc, page_id, resources_id)?.get(b"Font") {
+    // They may be the page's own dictionary, or one shared with other pages.
+    let entries_id = match resources(doc, page_id, resources_id)?.get(kind) {
         Ok(Object::Reference(id)) => Some(*id),
         Ok(Object::Dictionary(_)) => None,
         _ => {
-            resources(doc, page_id, resources_id)?.set("Font", Dictionary::new());
+            resources(doc, page_id, resources_id)?.set(kind, Dictionary::new());
             None
         }
     };
-    let fonts = match fonts_id {
+    let entries = match entries_id {
         Some(id) => doc.get_dictionary_mut(id).ok()?,
         None => resources(doc, page_id, resources_id)?
-            .get_mut(b"Font")
+            .get_mut(kind)
             .ok()?
             .as_dict_mut()
             .ok()?,
     };
-    fonts.set(name.as_bytes(), font);
+    entries.set(name.as_bytes(), object);
     Some(())
 }
 
@@ -181,13 +181,20 @@ fn resources(
 ) -> Option<&mut Dictionary> {
     match id {
         Some(id) => doc.get_dictionary_mut(id).ok(),
-        None => doc
-            .get_dictionary_mut(page_id)
-            .ok()?
+        None => dictionary(doc, page_id)?
             .get_mut(b"Resources")
             .ok()?
             .as_dict_mut()
             .ok(),
+    }
+}
+
+/// The dictionary `id`, or that of the stream `id` (lopdf tells them apart).
+fn dictionary(doc: &mut lopdf::Document, id: ObjectId) -> Option<&mut Dictionary> {
+    match doc.get_object_mut(id).ok()? {
+        Object::Dictionary(dict) => Some(dict),
+        Object::Stream(stream) => Some(&mut stream.dict),
+        _ => None,
     }
 }
 

@@ -11,22 +11,31 @@
 //! Arabic letters; then the same font installed on this computer is embedded,
 //! or, when it's missing (or may not be embedded), a bundled one.
 
+mod align;
 mod content;
 mod embed;
 mod lines;
+mod parts;
 mod pdffont;
+mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use lopdf::{Dictionary, Document, ObjectId, Stream};
+use lopdf::{Document, Object, ObjectId};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::fonts::{self, LoadedFont, TextFont};
 use crate::textlayout::{self, TextDirection, TextStyle};
 use crate::{Error, ErrorCode, Result, direction};
 use content::Op;
-use lines::{Item, Line, Matrix, Walk};
+use lines::{Item, Line, Matrix, Place, Show, Walk};
 use pdffont::PageFont;
+
+pub use align::LineAlign;
+pub use lines::Script;
+pub use view::{EditableLine, EditablePage, EditableRun};
 
 /// A line of text on a page.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,14 +46,34 @@ pub struct TextLine {
     /// Where it starts and ends on its baseline, in PDF points.
     pub start: (f32, f32),
     pub end: (f32, f32),
+    /// How far its letters reach above and below the baseline, in points.
+    pub ascent: f32,
+    pub descent: f32,
     /// Text size on the page, in points.
     pub size: f32,
     pub rtl: bool,
+    pub align: LineAlign,
+    /// The font most of it is written in.
     pub font: LineFont,
+    /// Its text in stretches that look the same, in reading order.
+    pub runs: Vec<TextRun>,
 }
 
-/// The font most of a line is written in.
+/// A stretch of a line in one font, size and colour.
 #[derive(Debug, Clone, PartialEq)]
+pub struct TextRun {
+    pub text: String,
+    pub font: LineFont,
+    pub size: f32,
+    pub script: Script,
+    /// Where one of its glyphs is drawn, in PDF points.
+    pub at: (f32, f32),
+}
+
+/// A font a line is written in.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
 pub struct LineFont {
     /// Its name as the file has it.
     pub raw_name: String,
@@ -52,10 +81,8 @@ pub struct LineFont {
     pub family: Option<String>,
     pub bold: bool,
     pub italic: bool,
-    pub embedded: bool,
-    pub subset: bool,
-    /// The same font installed on this computer, by its own name.
-    pub installed: Option<String>,
+    /// What new text is written in when the file's font lacks a letter.
+    pub replacement: NewFont,
 }
 
 /// A page's text lines, and what couldn't be read.
@@ -64,17 +91,24 @@ pub struct PageLines {
     pub lines: Vec<TextLine>,
     /// Text operators in fonts that can't be edited, by why.
     pub skipped: Vec<(&'static str, usize)>,
-    /// Drawn objects (pictures, or groups that may hold more text).
-    pub objects: usize,
+    /// Text operators that show nothing: what a scanner recognized.
+    pub hidden: usize,
+    pub pictures: usize,
 }
 
 /// The font new text was written in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
 pub enum NewFont {
     /// The one in the file.
     Original,
     /// The same one, from this computer.
-    Installed(String),
+    Installed { family: String },
     /// Another one: the original isn't installed (or may not be embedded).
     Substitute {
         family: String,
@@ -86,27 +120,35 @@ pub enum NewFont {
 pub fn text_lines(bytes: &[u8], index: u32) -> Result<PageLines> {
     let doc = load(bytes)?;
     let page = Page::read(&doc, index)?;
+    let mut fonts: HashMap<(usize, &[u8]), LineFont> = HashMap::new();
+    let mut font_of = |glyph: usize| {
+        let (part, name, font) = page.font(glyph);
+        let read = || LineFont {
+            raw_name: font.raw_name.clone(),
+            family: font.name.family.clone(),
+            bold: font.name.bold,
+            italic: font.name.italic,
+            replacement: replacement(font).1,
+        };
+        fonts.entry((part, name)).or_insert_with(read).clone()
+    };
     let lines = page
         .lines
         .iter()
         .map(|line| {
-            let (font, glyph) = page.main_font(line);
-            let ends = |i: Option<&usize>| &page.walk.glyphs[*i.expect("lines have glyphs")];
+            let main = page.main_glyph(line);
+            let font = page.font(main).2;
             TextLine {
                 text: line.text.clone(),
-                start: ends(line.glyphs.first()).start,
-                end: ends(line.glyphs.last()).end,
-                size: page.walk.glyphs[glyph].size,
+                start: line.place.point(line.place.from),
+                end: line.place.point(line.place.to),
+                ascent: font.ascent * line.place.size,
+                descent: font.descent * line.place.size,
+                size: line.place.size,
                 rtl: line.rtl,
-                font: LineFont {
-                    raw_name: font.raw_name.clone(),
-                    family: font.name.family.clone(),
-                    bold: font.name.bold,
-                    italic: font.name.italic,
-                    embedded: font.embedded,
-                    subset: font.subset,
-                    installed: installed(font).map(|(family, _)| family),
-                },
+                align: line.align,
+                font: font_of(main),
+                runs: page.runs(line, &mut font_of),
             }
         })
         .collect();
@@ -115,13 +157,15 @@ pub fn text_lines(bytes: &[u8], index: u32) -> Result<PageLines> {
     Ok(PageLines {
         lines,
         skipped,
-        objects: page.walk.forms,
+        hidden: page.walk.hidden,
+        pictures: page.walk.pictures,
     })
 }
 
 /// Writes `text` instead of line `line` (as [`text_lines`] numbers them) of
 /// page `index`. Returns the changed file and the font used. An empty `text`
-/// removes the line. The old text is gone from the returned file.
+/// removes the line. The old text is gone from the returned file, unless other
+/// pages show it too (a header they share), which stay as they are.
 pub fn replace_line(
     bytes: &[u8],
     index: u32,
@@ -134,19 +178,21 @@ pub fn replace_line(
         .lines
         .get(line)
         .ok_or_else(|| Error::new(ErrorCode::Internal, "no such line"))?;
-    let (font, main) = page.main_font(line);
+    let main = page.main_glyph(line);
+    let (_, main_font, font) = page.font(main);
 
     // The new text goes where the line's main font is first used, so it gets
     // the colour and layer of that text.
-    let main_font = &page.walk.shows[page.walk.glyphs[main].show].state.font;
-    let place = line
+    let size = page.walk.glyphs[main].size;
+    let base = line
         .glyphs
         .iter()
-        .map(|&g| page.walk.glyphs[g].show)
-        .filter(|&s| page.walk.shows[s].state.font == *main_font)
-        .min()
-        .expect("the main font is one of the line's");
-    let new = page.write(&doc, font, line, place, text)?;
+        .copied()
+        .filter(|&g| page.font(g).1 == main_font && page.walk.glyphs[g].size == size)
+        .min_by_key(|&g| (page.walk.glyphs[g].show, g))
+        .expect("the main glyph is one of the line's");
+    let place = page.walk.glyphs[base].show;
+    let new = page.write(font, line, base, text)?;
 
     // Rewrite the content from its end, so earlier positions stay right.
     let removed: HashSet<usize> = line.glyphs.iter().copied().collect();
@@ -175,27 +221,20 @@ pub fn replace_line(
         .filter_map(|&g| page.walk.glyphs[g].span)
         .collect();
     for span in spans {
-        changes.push((page.ops[span].range.clone(), "\n/Span BMC".to_owned()));
+        let range = page.walk.parts[line.part].ops[span].range.clone();
+        changes.push((range, "\n/Span BMC".to_owned()));
     }
     changes.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
-    let mut content = page.content.clone();
+    let mut content = page.walk.parts[line.part].content.clone();
     for (range, replacement) in changes {
         content.splice(range, replacement.into_bytes());
     }
 
-    let page_id = page.id;
+    let mut fonts = Vec::new();
     for (name, font, used) in &new.fonts {
-        let id = embed::add(&mut doc, font, used)?;
-        crate::hiddentext::add_to_resources(&mut doc, page_id, name, id).ok_or_else(|| {
-            Error::new(ErrorCode::InvalidPdf, "the page's fonts can't be changed")
-        })?;
+        fonts.push((name.clone(), embed::add(&mut doc, font, used)?));
     }
-    let mut stream = Stream::new(Dictionary::new(), content);
-    let _ = stream.compress(); // Left as it is when it doesn't get smaller.
-    let stream = doc.add_object(stream);
-    doc.get_dictionary_mut(page_id)
-        .map_err(invalid)?
-        .set("Contents", stream);
+    parts::store(&mut doc, &page.walk.parts, line.part, content, fonts)?;
     // The content before the change would still hold the old text.
     doc.prune_objects();
     let mut out = Vec::new();
@@ -221,10 +260,6 @@ fn load(bytes: &[u8]) -> Result<Document> {
 
 /// A page taken apart for editing.
 struct Page {
-    id: ObjectId,
-    content: Vec<u8>,
-    ops: Vec<Op>,
-    fonts: HashMap<Vec<u8>, std::result::Result<PageFont, &'static str>>,
     walk: Walk,
     lines: Vec<Line>,
 }
@@ -242,48 +277,86 @@ impl Page {
             .get_pages()
             .get(&(index + 1))
             .ok_or_else(|| Error::new(ErrorCode::PageOutOfRange, format!("page {index}")))?;
-        let content = doc.get_page_content(id);
-        let ops = content::parse(&content);
-        let fonts = doc
-            .get_page_fonts(id)
-            .map_err(invalid)?
-            .into_iter()
-            .map(|(name, dict)| (name, PageFont::read(doc, dict)))
-            .collect();
-        let walk = lines::walk(&ops, &fonts);
-        let lines = lines::lines(&walk);
-        Ok(Self {
-            id,
-            content,
-            ops,
-            fonts,
-            walk,
-            lines,
-        })
+        let walk = Walk::new(doc, id);
+        let mut lines = lines::lines(&walk);
+        align::align(&mut lines, &walk.edges, sides(doc, id));
+        Ok(Self { walk, lines })
     }
 
     fn op(&self, show: usize) -> &Op {
-        &self.ops[self.walk.shows[show].op]
+        let show = &self.walk.shows[show];
+        &self.walk.parts[show.part].ops[show.op]
     }
 
-    /// The font that draws most of a line's letters, and a glyph in it.
-    fn main_font(&self, line: &Line) -> (&PageFont, usize) {
+    /// The font of a glyph: the part it's in, its name there, and itself.
+    fn font(&self, glyph: usize) -> (usize, &[u8], &PageFont) {
+        let show = &self.walk.shows[self.walk.glyphs[glyph].show];
+        let name = show.state.font.as_slice();
+        let font = self.walk.parts[show.part].fonts[name].as_ref();
+        (show.part, name, font.expect("its glyphs were read"))
+    }
+
+    /// A glyph in the font and size that draw most of a line's letters.
+    fn main_glyph(&self, line: &Line) -> usize {
         let mut counts: HashMap<(&[u8], u32), (usize, usize)> = HashMap::new();
         for &g in &line.glyphs {
             let glyph = &self.walk.glyphs[g];
-            let font = &self.walk.shows[glyph.show].state.font;
-            let letters = glyph.text.trim().chars().count();
             let entry = counts
-                .entry((font, (glyph.size * 100.0) as u32))
+                .entry((self.font(g).1, (glyph.size * 100.0) as u32))
                 .or_insert((0, g));
-            entry.0 += letters;
+            entry.0 += glyph.text.trim().chars().count();
         }
-        let (&(name, _), &(_, glyph)) = counts
-            .iter()
-            .max_by_key(|(_, (letters, glyph))| (*letters, std::cmp::Reverse(*glyph)))
-            .expect("lines have glyphs");
-        let font = self.fonts[name].as_ref().expect("its glyphs were read");
-        (font, glyph)
+        counts
+            .values()
+            .max_by_key(|(letters, glyph)| (*letters, std::cmp::Reverse(*glyph)))
+            .expect("lines have glyphs")
+            .1
+    }
+
+    /// A line's text in stretches that look the same.
+    fn runs(&self, line: &Line, font_of: &mut dyn FnMut(usize) -> LineFont) -> Vec<TextRun> {
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut last: Option<usize> = None;
+        let mut space = String::new();
+        for piece in &line.pieces {
+            let same = |a: usize, b: usize| {
+                let (a, b) = (&self.walk.glyphs[a], &self.walk.glyphs[b]);
+                let (x, y) = (
+                    &self.walk.shows[a.show].state,
+                    &self.walk.shows[b.show].state,
+                );
+                (a.size - b.size).abs() < 0.05 && x.font == y.font && x.fill == y.fill
+            };
+            // Spaces look the same in anything, but aren't raised or lowered.
+            if piece.text.trim().is_empty() {
+                match runs.last_mut() {
+                    Some(run) if run.script == Script::Normal => run.text.push_str(&piece.text),
+                    _ => space.push_str(&piece.text),
+                }
+                continue;
+            }
+            let glyph = piece.glyphs.first().copied();
+            match (runs.last_mut(), glyph) {
+                (Some(run), Some(g))
+                    if run.script == piece.script && last.is_some_and(|l| same(l, g)) =>
+                {
+                    run.text.push_str(&std::mem::take(&mut space));
+                    run.text.push_str(&piece.text);
+                }
+                (_, Some(g)) => {
+                    runs.push(TextRun {
+                        text: std::mem::take(&mut space) + &piece.text,
+                        font: font_of(g),
+                        size: self.walk.glyphs[g].size,
+                        script: piece.script,
+                        at: self.walk.glyphs[g].start,
+                    });
+                    last = Some(g);
+                }
+                (_, None) => {}
+            }
+        }
+        runs
     }
 
     /// The operator of `show` without the glyphs in `removed`: the pen moves
@@ -291,6 +364,7 @@ impl Page {
     fn without(&self, show: usize, removed: &HashSet<usize>) -> String {
         let op = self.op(show);
         let show = &self.walk.shows[show];
+        let fonts = &self.walk.parts[show.part].fonts;
         let state = &show.state;
         let mut out = match op.name.as_slice() {
             b"'" => "T* ".to_owned(),
@@ -318,7 +392,7 @@ impl Page {
                         skip += f64::from(shift(glyph.advance, state.size, state.stretch));
                     } else {
                         flush(&mut out, &mut skip);
-                        let bytes = self.fonts[&state.font].as_ref().map_or(1, |f| f.code_bytes);
+                        let bytes = fonts[&state.font].as_ref().map_or(1, |f| f.code_bytes);
                         out.push_str(&hex(glyph.code, bytes));
                     }
                 }
@@ -329,16 +403,9 @@ impl Page {
         out
     }
 
-    /// `text` as content to go right before the operator of `place`,
-    /// leaving everything as that operator expects it.
-    fn write(
-        &self,
-        doc: &Document,
-        font: &PageFont,
-        line: &Line,
-        place: usize,
-        text: &str,
-    ) -> Result<NewText> {
+    /// `text` as content to go right before the operator that draws glyph
+    /// `base`, leaving everything as that operator expects it.
+    fn write(&self, font: &PageFont, line: &Line, base: usize, text: &str) -> Result<NewText> {
         let text: String = text
             .chars()
             .map(|c| if c.is_whitespace() { ' ' } else { c })
@@ -352,7 +419,8 @@ impl Page {
         if text.trim().is_empty() {
             return Ok(new);
         }
-        let show = &self.walk.shows[place];
+        let base = &self.walk.glyphs[base];
+        let show = &self.walk.shows[base.show];
         let state = &show.state;
         let unfit = || {
             Error::new(
@@ -370,7 +438,10 @@ impl Page {
             .walk
             .glyphs
             .iter()
-            .filter(|g| self.walk.shows[g.show].state.font == state.font)
+            .filter(|g| {
+                let other = &self.walk.shows[g.show];
+                other.part == show.part && other.state.font == state.font
+            })
             .map(|g| g.code)
             .collect();
         let simple = text.chars().all(is_simple);
@@ -396,28 +467,28 @@ impl Page {
         } else {
             let (primary, used) = replacement(font);
             new.used = used;
-            self.shape(doc, &mut new, &mut body, state, primary, font, line, &text)?
+            self.shape(&mut new, &mut body, show, primary, font, line, &text)?
         };
 
-        // Where it goes: the same start (the right end of right-to-left text).
-        let anchor = if line.rtl {
-            &self.walk.glyphs[*line.glyphs.last().expect("lines have glyphs")]
-        } else {
-            &self.walk.glyphs[line.glyphs[0]]
+        // Where it goes: what the line's alignment keeps in place stays there.
+        let on_page = lines::concat(base.tm, show.ctm);
+        let unit = on_page[0].hypot(on_page[1]) * state.size.signum();
+        let wide = (width * unit).abs();
+        let Place { from, to, way, .. } = line.place;
+        let start = match line.align {
+            LineAlign::Left => from,
+            LineAlign::Right => to - wide,
+            LineAlign::Center => (from + to - wide) / 2.0,
+            LineAlign::Justify if line.rtl => to - wide,
+            LineAlign::Justify => from,
         };
-        let anchor_show = &self.walk.shows[anchor.show];
-        let from = if line.rtl {
-            let own = anchor.advance - anchor_show.state.char_space * anchor_show.state.stretch;
-            own - width
-        } else {
-            0.0
-        };
-        let on_page = lines::concat(lines::advance(anchor.tm, from), anchor_show.ctm);
+        let now = base.start.0 * way.0 + base.start.1 * way.1;
+        let on_page = lines::advance(on_page, (start - now) / unit);
         let tm = lines::concat(on_page, lines::invert(show.ctm).ok_or_else(unfit)?);
 
         // An operator that moves to the next line does so after this; the
         // state to come back to is the one before that.
-        let moves_down = matches!(self.op(place).name.as_slice(), b"'" | b"\"");
+        let moves_down = matches!(self.op(base.show).name.as_slice(), b"'" | b"\"");
         let (back, along) = if moves_down {
             let up = [1.0, 0.0, 0.0, 1.0, 0.0, state.leading];
             (lines::concat(up, show.line_tm), 0.0)
@@ -439,10 +510,9 @@ impl Page {
     #[allow(clippy::too_many_arguments)]
     fn shape(
         &self,
-        doc: &Document,
         new: &mut NewText,
         body: &mut String,
-        state: &lines::TextState,
+        show: &Show,
         primary: Arc<LoadedFont>,
         font: &PageFont,
         line: &Line,
@@ -450,6 +520,7 @@ impl Page {
     ) -> Result<f32> {
         // Laid out big and scaled: the size here may be 1, with the matrix doing the rest.
         const SIZE: f32 = 100.0;
+        let state = &show.state;
         let has_letters = line.text.chars().any(char::is_alphabetic);
         let style = TextStyle {
             font: TextFont::default(),
@@ -482,13 +553,10 @@ impl Page {
         });
         let scale = state.size / SIZE;
 
-        let taken: HashSet<Vec<u8>> = doc
-            .get_page_fonts(self.id)
-            .map(|f| f.into_keys().collect())
-            .unwrap_or_default();
+        let taken = &self.walk.parts[show.part].fonts;
         let mut free = (0..)
             .map(|i| format!("RivetE{i}"))
-            .filter(|n| !taken.contains(n.as_bytes()));
+            .filter(|n| !taken.contains_key(n.as_bytes()));
         let mut slots: HashMap<usize, usize> = HashMap::new();
 
         body.push_str("0 Tc 0 Tw\n");
@@ -547,6 +615,28 @@ fn is_simple(c: char) -> bool {
             || (0x2010..0x2C00).contains(&(c as u32)))
 }
 
+/// Where a page starts and ends from left to right, in points.
+fn sides(doc: &Document, page: ObjectId) -> (f32, f32) {
+    let find = |key: &[u8]| {
+        let mut node = doc.get_dictionary(page).ok()?;
+        for _ in 0..64 {
+            if let Ok(Object::Array(ends)) = node.get_deref(key, doc) {
+                let end = |i: usize| doc.dereference(ends.get(i)?).ok()?.1.as_float().ok();
+                let (a, b) = (end(0)?, end(2)?);
+                return Some((a.min(b), a.max(b)));
+            }
+            let parent = node.get(b"Parent").ok()?.as_reference().ok()?;
+            node = doc.get_dictionary(parent).ok()?;
+        }
+        None
+    };
+    let paper = find(b"MediaBox").unwrap_or((0.0, 612.0));
+    match find(b"CropBox") {
+        Some((left, right)) => (left.max(paper.0), right.min(paper.1)),
+        None => paper,
+    }
+}
+
 /// The same font as `font`, installed on this computer.
 fn installed(font: &PageFont) -> Option<(String, Arc<LoadedFont>)> {
     let name = &font.name;
@@ -563,7 +653,7 @@ fn replacement(font: &PageFont) -> (Arc<LoadedFont>, NewFont) {
     let mut embedding_forbidden = false;
     if let Some((family, loaded)) = installed(font) {
         if embed::may_embed(&loaded) {
-            return (loaded, NewFont::Installed(family));
+            return (loaded, NewFont::Installed { family });
         }
         embedding_forbidden = true;
     }
