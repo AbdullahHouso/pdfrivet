@@ -20,7 +20,7 @@ import {
   toHex,
   unmarkRedaction,
   update,
-  worksOnText,
+  worksOnLayer,
 } from "./annotate.svelte";
 import {
   canMove,
@@ -92,7 +92,7 @@ $effect(() => () => untrack(() => tab.annotations.delete(index)));
 let list = $derived(tab.annotations.get(index) ?? []);
 let tool = $derived<AnnotTool | null>(annotate.open && settings.tool === "select" ? annotate.tool : null);
 /** The layer takes the pointer for drawing tools (markup and redaction work through the Viewer: text or areas). */
-let drawingTool = $derived(tool !== null && !worksOnText(tool));
+let drawingTool = $derived(worksOnLayer(tool));
 let selected = $derived(
   tab.selectedAnnotation?.page === index ? (list.find((a) => a.id === tab.selectedAnnotation?.id) ?? null) : null,
 );

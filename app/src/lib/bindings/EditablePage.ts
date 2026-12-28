@@ -16,4 +16,8 @@ isScan: boolean,
 /**
  * The document is digitally signed: any change breaks the signature.
  */
-isSigned: boolean, };
+isSigned: boolean, 
+/**
+ * The document has a password or permissions: its text can't be changed.
+ */
+isProtected: boolean, };

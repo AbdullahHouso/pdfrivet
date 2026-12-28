@@ -7,9 +7,11 @@ import type { Color } from "./bindings/Color";
 import type { PagePoint } from "./bindings/PagePoint";
 import type { PageRect } from "./bindings/PageRect";
 import type { TextStyle } from "./bindings/TextStyle";
+import type { Step, TextStep } from "./history.svelte";
+import { finishLine } from "./lineEdit.svelte";
 import { type Bookmark, copyTree } from "./outlineTree";
 import { applyPageStep } from "./pageEdits";
-import { forgetPageText, loadPageText } from "./pageText";
+import { loadPageText } from "./pageText";
 import {
   addAnnotation,
   addImageStamp,
@@ -21,6 +23,7 @@ import {
   restoreAnnotation,
   setAnnotationHidden,
   setOutline,
+  swapPageSnapshot,
   updateAnnotation,
   userName,
 } from "./pdf";
@@ -43,7 +46,14 @@ export type AnnotTool =
   | "text"
   | "eraser"
   | "signature"
-  | "redact";
+  | "redact"
+  | "edit";
+
+/** Tools that draw on or click the annotation layer. (Markup and redaction work
+ * on text or areas, through the Viewer; editing text has a layer of its own.) */
+export function worksOnLayer(tool: AnnotTool | null): boolean {
+  return tool !== null && tool !== "edit" && !worksOnText(tool);
+}
 
 /** Tools that mark selected text. */
 export const MARKUP_TOOLS = ["highlight", "underline", "strikeout"] as const;
@@ -94,6 +104,7 @@ const DEFAULTS: Record<AnnotTool, ToolStyle> = {
   eraser: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
   signature: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
   redact: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
+  edit: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
 };
 
 /** A fill that keeps the outline visible: the colour mixed with white. */
@@ -140,6 +151,7 @@ export const annotate = {
   set open(value: boolean) {
     open = value;
     if (!value) {
+      if (tool === "edit") finishLine(true);
       tool = null;
       signature = null;
     }
@@ -149,6 +161,8 @@ export const annotate = {
     return tool;
   },
   set tool(value: AnnotTool | null) {
+    // What was typed is kept when the tool is put away.
+    if (tool === "edit" && value !== "edit") finishLine(true);
     tool = value;
     if (value) open = true;
     if (value !== "signature") signature = null;
@@ -159,7 +173,7 @@ export const annotate = {
   },
   /** Starts placing a signature: it follows the pointer until a click puts it down. */
   place(sig: Signature) {
-    tool = "signature";
+    this.tool = "signature";
     open = true;
     signature = sig;
   },
@@ -326,27 +340,45 @@ async function apply(tab: Tab, page: number, from: Annotation | null, to: Annota
   changed(tab, page);
 }
 
+/** Undo and redo of a changed line both swap the document with the state kept for it. */
+async function applyTextStep(tab: Tab, step: TextStep) {
+  step.snapshot = await swapPageSnapshot(tab.docId, step.page, step.snapshot);
+  tab.selectedAnnotation = null;
+  tab.textChanged(step.page);
+  changed(tab, step.page);
+}
+
+/** The page to show for undone or redone steps (null for bookmark and page changes). */
+function pageOf([step]: Step[]): number | null {
+  return "page" in step ? step.page : null;
+}
+
 /** Undoes the last change; returns the page it was on (null for bookmark and page changes). */
 export async function undo(tab: Tab): Promise<number | null> {
+  // A line being edited is saved first, so it's what is undone.
+  if (!(await finishLine())) return null;
   const steps = tab.history.undo();
   if (!steps) return null;
   for (const step of [...steps].reverse()) {
     if (step.kind === "outline") await applyOutline(tab, step.before);
+    else if (step.kind === "text") await applyTextStep(tab, step);
     else if (step.kind) await applyPageStep(tab, step, false);
     else await apply(tab, step.page, step.after, step.before);
   }
-  return steps[0].kind ? null : steps[0].page;
+  return pageOf(steps);
 }
 
 export async function redo(tab: Tab): Promise<number | null> {
+  if (!(await finishLine())) return null;
   const steps = tab.history.redo();
   if (!steps) return null;
   for (const step of steps) {
     if (step.kind === "outline") await applyOutline(tab, step.after);
+    else if (step.kind === "text") await applyTextStep(tab, step);
     else if (step.kind) await applyPageStep(tab, step, true);
     else await apply(tab, step.page, step.before, step.after);
   }
-  return steps[0].kind ? null : steps[0].page;
+  return pageOf(steps);
 }
 
 const MARKUP_STYLE = { highlight: "highlight", underline: "underline", strikeout: "strikeout" } as const;
@@ -448,12 +480,9 @@ export async function applyRedactions(tab: Tab) {
   for (const [page, rects] of byPage) {
     await redact(tab.docId, page, rects);
     tab.redactions = tab.redactions.filter((r) => r.page !== page);
+    tab.textChanged(page);
     changed(tab, page);
   }
-  // The pages' text changed: search and selection read it again.
-  forgetPageText(tab.docId);
-  tab.selection = null;
-  tab.search.clear();
 }
 
 // --- Text boxes --------------------------------------------------------------

@@ -3,6 +3,7 @@ import { annotate } from "./annotate.svelte";
 import Icon from "./Icon.svelte";
 import { i18n } from "./i18n.svelte";
 import { ZOOM_STEPS } from "./layout";
+import { lineEditing } from "./lineEdit.svelte";
 import { westernDigits } from "./pageRange";
 import RecentMenu from "./RecentMenu.svelte";
 import type { ZoomMode } from "./recent";
@@ -124,7 +125,7 @@ function run(command: () => void) {
       <span class="label">{i18n.t("open-file")}</span>
     </button>
     {#if tab}
-      <button class="icon" onclick={props.onsave} disabled={!tab.dirty} aria-label={i18n.t("save")} title={i18n.t("save")} data-shortcut="Ctrl+S">
+      <button class="icon" onclick={props.onsave} disabled={!tab.dirty && !lineEditing.pendingIn(tab)} aria-label={i18n.t("save")} title={i18n.t("save")} data-shortcut="Ctrl+S">
         <Icon name="save" />
       </button>
       <button class="icon" onclick={props.onprint} disabled={!tab.info.canPrint} aria-label={i18n.t("print")}
@@ -300,7 +301,7 @@ function run(command: () => void) {
         <span>{i18n.t("open-recent")}</span><span class="flip-rtl submenu-arrow"><Icon name="chevron-end" /></span>
       </button>
       {#if tab}
-        <button class="menu-item command" disabled={!tab.dirty} onclick={() => run(props.onsave)}>
+        <button class="menu-item command" disabled={!tab.dirty && !lineEditing.pendingIn(tab)} onclick={() => run(props.onsave)}>
           <span>{i18n.t("save")}</span><kbd dir="ltr">{formatShortcut("Ctrl+S")}</kbd>
         </button>
         <button class="menu-item command" onclick={() => run(props.onsaveas)}>

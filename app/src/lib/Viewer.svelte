@@ -776,7 +776,8 @@ function onFieldChange() {
   .scroller[data-tone="dark"] :global(.page) {
     background: #232428;
   }
-  .scroller[data-tone="dark"] :global(.page canvas) {
+  .scroller[data-tone="dark"] :global(.page canvas),
+  .scroller[data-tone="dark"] :global(.line-editor) {
     filter: invert(1) hue-rotate(180deg) brightness(0.9);
   }
   .slot {

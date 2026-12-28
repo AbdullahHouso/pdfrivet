@@ -10,6 +10,7 @@ mod default_app;
 mod html_pdf;
 #[cfg(windows)]
 mod taskbar_tabs;
+mod text_edit;
 mod tools;
 
 use std::{
@@ -161,10 +162,20 @@ async fn search_document(
 }
 
 /// Fonts that text boxes can use: PDFRivet's own, then the installed ones.
-/// The first call scans the system's font folders, so it runs off the main thread.
+/// Looks at the system's font folders, so it runs off the main thread.
 #[tauri::command]
 async fn list_fonts() -> Result<Vec<rivet_core::FontInfo>, Error> {
-    blocking(|| Ok(rivet_core::fonts::list())).await
+    blocking(|| {
+        rivet_core::fonts::refresh();
+        Ok(rivet_core::fonts::list())
+    })
+    .await
+}
+
+/// Looks for fonts installed or removed since the last time; true if there were any.
+#[tauri::command]
+async fn refresh_fonts() -> Result<bool, Error> {
+    blocking(|| Ok(rivet_core::fonts::refresh())).await
 }
 
 /// The size (points) a text box needs for its text.
@@ -816,6 +827,7 @@ pub fn run() {
                     set_outline,
                     get_annotations_from,
                     list_fonts,
+                    refresh_fonts,
                     measure_text,
                     print_placement,
                     printer_properties,
@@ -843,6 +855,10 @@ pub fn run() {
                     tools::set_protection,
                     tools::unlock_owner,
                     tools::swap_snapshot,
+                    text_edit::editable_lines,
+                    text_edit::check_line,
+                    text_edit::change_line,
+                    text_edit::swap_page_snapshot,
                     tools::drop_snapshots
                 ]);
             // Web pages being printed to PDF run in their own windows

@@ -10,15 +10,18 @@ interface Props {
   docId: number;
   index: number;
   rotation: Degrees;
+  /** Goes up when the page's text changes. */
+  revision?: number;
   /** Selected characters on this page: [start, end), or null. */
   selected: [number, number] | null;
   /** Search results on this page. */
   hits?: SearchMark[];
 }
-let { docId, index, rotation, selected, hits = [] }: Props = $props();
+let { docId, index, rotation, revision = 0, selected, hits = [] }: Props = $props();
 
 let text = $state.raw<PageText | null>(null);
 $effect(() => {
+  void revision;
   let cancelled = false;
   loadPageText(docId, index)
     .then((t) => {

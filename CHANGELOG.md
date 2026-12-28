@@ -7,7 +7,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## [Unreleased]
 
+### Edit text
+- Edit text already in a PDF (pencil → Edit text, or E): click a line, type, and press Enter. Only the words you change are touched; the rest of the page stays exactly as it was. Works for Arabic and other right-to-left text, with undo.
+- New words use the document's own font when it has the letters, or the same font from your computer. If neither is there, PDFRivet names the missing font and the one it will use instead, and lets you pick another.
+- If the longer line doesn't fit, you can shrink it or keep its size. Digitally signed documents get a warning first, as any change breaks the signature.
+- Not yet: whole paragraphs that rewrap, scanned pages, and password-protected files.
+
 ### Fixed
+- After applying redactions, selecting text on the page no longer uses the old text.
 - In Arabic, the side panel's scrollbar no longer sits right next to the page's: both are on the right.
 
 ## [0.3.0] – 2026-10-19

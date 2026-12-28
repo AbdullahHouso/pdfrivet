@@ -5,6 +5,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import type { Annotation } from "./bindings/Annotation";
 import type { DocInfo } from "./bindings/DocInfo";
+import type { EditablePage } from "./bindings/EditablePage";
 import type { PageRect } from "./bindings/PageRect";
 
 /** An annotation lifted off a page's image (see Tab.liftArea). */
@@ -88,8 +89,8 @@ export class Tab {
   organizing = $state(false);
   /** Undo and redo of annotation, bookmark and page changes. */
   readonly history = new History((steps) => {
-    // Page steps keep a whole earlier state in the engine; free it once unreachable.
-    const kept = steps.flatMap((s) => (s.kind === "pages" ? [s.snapshot] : []));
+    // Page and text steps keep a whole earlier state in the engine; free it once unreachable.
+    const kept = steps.flatMap((s) => (s.kind === "pages" || s.kind === "text" ? [s.snapshot] : []));
     if (kept.length) dropSnapshots(kept).catch(() => {});
   });
   /** Goes up per page when its annotations change, so only that page re-renders. */
@@ -98,6 +99,10 @@ export class Tab {
   readonly annotations = new SvelteMap<number, Annotation[]>();
   /** Areas marked for redaction, applied when the document is saved. */
   redactions = $state.raw<{ id: number; page: number; rect: PageRect }[]>([]);
+  /** The lines of text that can be edited on the pages on screen (loaded by EditTextLayer). */
+  readonly editable = new SvelteMap<number, EditablePage>();
+  /** Goes up per page when its text changes, so its characters are read again. */
+  readonly textRevisions = new SvelteMap<number, number>();
   /** The annotation selected for moving, restyling or deleting. */
   selectedAnnotation = $state<{ page: number; id: string } | null>(null);
 
@@ -174,6 +179,7 @@ export class Tab {
     this.revision++;
     this.pageRevisions.clear();
     this.annotations.clear();
+    this.editable.clear();
     this.#painted.clear();
     for (const w of this.#waiting) w.done();
     this.#waiting = [];
@@ -188,6 +194,14 @@ export class Tab {
   /** Marks a page as changed, so it and its thumbnail render again. */
   bumpPage(page: number) {
     this.pageRevisions.set(page, (this.pageRevisions.get(page) ?? 0) + 1);
+  }
+
+  /** A page's text changed: selecting and searching read it again. */
+  textChanged(page: number) {
+    forgetPageText(this.docId, page);
+    this.textRevisions.set(page, (this.textRevisions.get(page) ?? 0) + 1);
+    this.selection = null;
+    this.search.clear();
   }
 
   /** The revision a page renders at (document-wide changes plus its own). */

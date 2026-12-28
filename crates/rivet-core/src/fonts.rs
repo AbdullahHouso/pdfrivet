@@ -4,14 +4,16 @@
 //! Bundled: Rubik (a modern sans, variable weight) and Amiri (a classic
 //! naskh, regular and bold). Both cover Arabic and Latin, so they're also the
 //! fallback for letters a chosen font doesn't have. Installed fonts are found
-//! by scanning the system's font folders the first time they're needed.
+//! by scanning the system's font folders the first time they're needed;
+//! [`refresh`] looks for ones installed since.
 //!
 //! Fonts are read with skrifa (names, character coverage, outlines) and
 //! shaped with HarfRust; both come from the same font-reading crate.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::SystemTime;
 
 use harfrust::font::{Blob, Variation};
 use serde::{Deserialize, Serialize};
@@ -179,6 +181,7 @@ pub(crate) fn bundled_family(name: &str) -> Option<&'static str> {
 }
 
 /// One face of an installed font.
+#[derive(Clone)]
 struct SystemFace {
     family: String,
     /// Its name for programs ("TimesNewRomanPS-BoldMT"), which PDFs use.
@@ -190,16 +193,90 @@ struct SystemFace {
     arabic: bool,
 }
 
-/// The installed fonts, found the first time they're needed.
-fn system() -> &'static [SystemFace] {
-    static FACES: OnceLock<Vec<SystemFace>> = OnceLock::new();
-    FACES.get_or_init(|| {
-        let mut faces = Vec::new();
-        for dir in font_dirs() {
-            scan_dir(&dir, 0, &mut faces);
+/// Font files, with when each was changed.
+type Files = HashMap<PathBuf, Option<SystemTime>>;
+
+/// The installed fonts as last looked up.
+#[derive(Clone, Default)]
+struct Installed {
+    files: Files,
+    faces: Arc<Vec<SystemFace>>,
+}
+
+impl Installed {
+    /// The fonts in `files`, reading only the files that are new or changed.
+    fn update(&self, files: Files) -> Self {
+        let same = |path: &PathBuf| {
+            self.files
+                .get(path)
+                .is_some_and(|m| files.get(path) == Some(m))
+        };
+        let mut faces: Vec<SystemFace> = self
+            .faces
+            .iter()
+            .filter(|f| same(&f.path))
+            .cloned()
+            .collect();
+        for path in files.keys().filter(|p| !same(p)) {
+            scan_file(path, &mut faces);
         }
-        faces
-    })
+        Self {
+            faces: Arc::new(faces),
+            files,
+        }
+    }
+}
+
+static INSTALLED: Mutex<Option<Installed>> = Mutex::new(None);
+
+fn installed() -> MutexGuard<'static, Option<Installed>> {
+    INSTALLED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The installed fonts, found the first time they're needed.
+fn system() -> Arc<Vec<SystemFace>> {
+    installed()
+        .get_or_insert_with(|| Installed::default().update(font_files()))
+        .faces
+        .clone()
+}
+
+/// Finds the installed fonts, unless that's done. The first time can take a
+/// while: call this before the PDFium thread needs them.
+pub fn prepare() {
+    system();
+}
+
+/// Finds the installed fonts, or, if that was done before, looks for ones
+/// added or removed since. True if there were any.
+pub fn refresh() -> bool {
+    let Some(known) = installed().clone() else {
+        system();
+        return false;
+    };
+    let files = font_files();
+    if files == known.files {
+        return false;
+    }
+    // (Not locked while reading: fonts can still be used meanwhile.)
+    let now = known.update(files);
+    *installed() = Some(now);
+    // What was looked up before may have another answer now.
+    if let Ok(mut c) = cache().lock() {
+        c.clear();
+    }
+    if let Ok(mut f) = found().lock() {
+        f.clear();
+    }
+    true
+}
+
+fn font_files() -> Files {
+    let mut files = Files::new();
+    for dir in font_dirs() {
+        list_dir(&dir, 0, &mut files);
+    }
+    files
 }
 
 /// Where each OS keeps fonts (for everyone, and for the user).
@@ -229,15 +306,20 @@ fn font_dirs() -> Vec<PathBuf> {
     dirs.into_iter().flatten().collect()
 }
 
-fn scan_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<SystemFace>) {
+fn list_dir(dir: &Path, depth: usize, out: &mut Files) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // (Windows has an entry's facts at hand; asking for the file's is slow.)
+        let facts = match entry.metadata() {
+            Ok(m) if !m.is_symlink() => Some(m),
+            _ => std::fs::metadata(&path).ok(),
+        };
+        if facts.as_ref().is_some_and(std::fs::Metadata::is_dir) {
             if depth < 4 {
-                scan_dir(&path, depth + 1, out);
+                list_dir(&path, depth + 1, out);
             }
             continue;
         }
@@ -246,13 +328,13 @@ fn scan_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<SystemFace>) {
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         if matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc") {
-            scan_file(&path, out);
+            out.insert(path, facts.and_then(|m| m.modified().ok()));
         }
     }
 }
 
 /// Reads the faces of one font file: names, weight, style and Arabic coverage.
-fn scan_file(path: &std::path::Path, out: &mut Vec<SystemFace>) {
+fn scan_file(path: &Path, out: &mut Vec<SystemFace>) {
     let Ok(file) = std::fs::File::open(path) else {
         return;
     };
@@ -326,17 +408,21 @@ pub(crate) fn load(font: &TextFont, bold: bool) -> Arc<LoadedFont> {
     loaded
 }
 
+type Found = HashMap<String, Option<Arc<LoadedFont>>>;
+fn found() -> &'static Mutex<Found> {
+    static FOUND: OnceLock<Mutex<Found>> = OnceLock::new();
+    FOUND.get_or_init(Default::default)
+}
+
 /// An installed font family (its regular face), if there is one; unlike
 /// [`load`], nothing takes its place when it's missing.
 pub(crate) fn find_installed(family: &str) -> Option<Arc<LoadedFont>> {
-    static FOUND: OnceLock<Mutex<HashMap<String, Option<Arc<LoadedFont>>>>> = OnceLock::new();
-    let found = FOUND.get_or_init(Default::default);
     let key = family.to_lowercase();
-    if let Some(font) = found.lock().ok().and_then(|f| f.get(&key).cloned()) {
+    if let Some(font) = found().lock().ok().and_then(|f| f.get(&key).cloned()) {
         return font;
     }
     let font = load_system(family, false).map(Arc::new);
-    if let Ok(mut f) = found.lock() {
+    if let Ok(mut f) = found().lock() {
         f.insert(key, font.clone());
     }
     font
@@ -357,11 +443,12 @@ pub(crate) fn find_named(
             .collect()
     };
     let wanted = family.map(plain);
-    let face = system()
+    let faces = system();
+    let face = faces
         .iter()
         .find(|f| f.postscript.as_deref() == Some(postscript))
         .or_else(|| {
-            system()
+            faces
                 .iter()
                 .filter(|f| wanted.as_deref() == Some(plain(&f.family).as_str()))
                 .min_by_key(|f| ((f.weight >= 600.0) != bold, f.italic != italic))
@@ -380,7 +467,8 @@ pub(crate) fn from_bytes(data: Vec<u8>) -> Option<Arc<LoadedFont>> {
 
 fn load_system(family: &str, bold: bool) -> Option<LoadedFont> {
     let target = if bold { 700.0 } else { 400.0 };
-    let face = system()
+    let faces = system();
+    let face = faces
         .iter()
         .filter(|f| f.family.eq_ignore_ascii_case(family))
         .min_by(|a, b| {
@@ -416,7 +504,6 @@ pub(crate) fn fallbacks(bold: bool) -> Vec<Arc<LoadedFont>> {
 /// Every font that can be chosen: the bundled ones first, then the installed
 /// ones by name. Hidden system fonts (names starting with a dot) are left out.
 pub fn list() -> Vec<FontInfo> {
-    static SYSTEM_LIST: OnceLock<Vec<FontInfo>> = OnceLock::new();
     let mut fonts: Vec<FontInfo> = BUNDLED
         .iter()
         .map(|family| FontInfo {
@@ -425,27 +512,46 @@ pub fn list() -> Vec<FontInfo> {
             arabic: true,
         })
         .collect();
-    fonts.extend(
-        SYSTEM_LIST
-            .get_or_init(|| {
-                // One entry per family; it has Arabic if its regular face (or any face) does.
-                let mut families: HashMap<String, bool> = HashMap::new();
-                for face in system() {
-                    *families.entry(face.family.clone()).or_default() |= face.arabic;
-                }
-                let mut list: Vec<FontInfo> = families
-                    .into_iter()
-                    .map(|(family, arabic)| FontInfo {
-                        family,
-                        bundled: false,
-                        arabic,
-                    })
-                    .collect();
-                list.sort_by_key(|f| f.family.to_lowercase());
-                list
-            })
-            .iter()
-            .cloned(),
-    );
+    // One entry per family; it has Arabic if its regular face (or any face) does.
+    let mut families: HashMap<String, bool> = HashMap::new();
+    for face in system().iter() {
+        *families.entry(face.family.clone()).or_default() |= face.arabic;
+    }
+    let mut installed: Vec<FontInfo> = families
+        .into_iter()
+        .map(|(family, arabic)| FontInfo {
+            family,
+            bundled: false,
+            arabic,
+        })
+        .collect();
+    installed.sort_by_key(|f| f.family.to_lowercase());
+    fonts.extend(installed);
     fonts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_fonts_added_and_removed_since() {
+        let file = |name: &str| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fonts")
+                .join(name)
+        };
+        let files = |names: &[&str]| -> Files { names.iter().map(|n| (file(n), None)).collect() };
+        let families = |i: &Installed| {
+            let mut names: Vec<String> = i.faces.iter().map(|f| f.family.clone()).collect();
+            names.sort();
+            names
+        };
+        let first = Installed::default().update(files(&["Amiri-Regular.ttf"]));
+        assert_eq!(families(&first), ["Amiri"]);
+        let more = first.update(files(&["Amiri-Regular.ttf", "Rubik-Variable.ttf"]));
+        assert_eq!(families(&more), ["Amiri", "Rubik"]);
+        let less = more.update(files(&["Rubik-Variable.ttf"]));
+        assert_eq!(families(&less), ["Rubik"]);
+    }
 }

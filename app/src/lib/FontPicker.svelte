@@ -2,19 +2,13 @@
 import type { FontInfo } from "./bindings/FontInfo";
 import { listFonts } from "./pdf";
 
-// The installed fonts are looked up once (the first time can take a moment).
-let fontList: Promise<FontInfo[]> | null = null;
-function loadFonts(): Promise<FontInfo[]> {
-  fontList ??= listFonts().catch(() => {
-    fontList = null;
-    return [];
-  });
-  return fontList;
-}
+// The fonts as last listed: shown at once, while newly installed ones are looked for
+// (the first time can take a moment).
+let known: FontInfo[] | null = null;
 </script>
 
 <script lang="ts">
-// Choosing a text box's font: PDFRivet's own fonts first, then the installed
+// Choosing a font for text: PDFRivet's own fonts first, then the installed
 // ones (those with Arabic letters, then the rest). Each name is shown in its font.
 import type { TextFont } from "./bindings/TextFont";
 import Icon from "./Icon.svelte";
@@ -24,8 +18,10 @@ import { cssFamily, groupFonts } from "./textBox";
 interface Props {
   value: TextFont;
   onchange: (font: TextFont) => void;
+  /** Shown on the button instead of the font's name. */
+  label?: string;
 }
-let { value, onchange }: Props = $props();
+let { value, onchange, label }: Props = $props();
 
 let menu: HTMLDivElement;
 let button: HTMLButtonElement;
@@ -55,7 +51,10 @@ function open() {
   menu.style.maxHeight = `${Math.max(200, innerHeight - r.bottom - 24)}px`;
   query = "";
   search?.focus();
-  loadFonts().then((list) => (fonts = list));
+  fonts = known;
+  listFonts()
+    .then((list) => (fonts = known = list))
+    .catch(() => (fonts ??= []));
 }
 
 function choose(f: FontInfo) {
@@ -64,9 +63,9 @@ function choose(f: FontInfo) {
 }
 </script>
 
-<button class="font" bind:this={button} onclick={open} aria-haspopup="listbox"
-  title={i18n.t("text-font")} aria-label={i18n.t("text-font")}>
-  <span class="name" style:font-family={cssFamily(value)}>{value.family}</span>
+<button class={["font", { labelled: label }]} bind:this={button} onclick={open} aria-haspopup="listbox"
+  title={label ? undefined : i18n.t("text-font")} aria-label={label ?? i18n.t("text-font")}>
+  <span class="name" style:font-family={label ? null : cssFamily(value)}>{label ?? value.family}</span>
   <Icon name="chevron-down" />
 </button>
 
@@ -108,6 +107,9 @@ function choose(f: FontInfo) {
     width: 150px;
     padding-block: 3px;
     padding-inline: 8px 4px;
+  }
+  .font.labelled {
+    width: auto;
   }
   .name {
     flex: 1;

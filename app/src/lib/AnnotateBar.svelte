@@ -5,9 +5,11 @@ import type { ComponentProps } from "svelte";
 import { type AnnotTool, annotate, changeText, PALETTE, redo, toHex, undo, update } from "./annotate.svelte";
 import type { Color } from "./bindings/Color";
 import type { TextStyle } from "./bindings/TextStyle";
+import ConfirmDialog from "./ConfirmDialog.svelte";
 import FontPicker from "./FontPicker.svelte";
 import Icon from "./Icon.svelte";
 import { i18n } from "./i18n.svelte";
+import { finishLine, lineEditing, lookForFonts } from "./lineEdit.svelte";
 import { fade, out } from "./motion";
 import { type RivetError, toRivetError } from "./pdf";
 import SignatureDialog from "./SignatureDialog.svelte";
@@ -23,6 +25,41 @@ interface Props {
   onapplyredactions: () => void;
 }
 let { tab, onerror, onapplyredactions }: Props = $props();
+
+// --- Editing the page's own text -------------------------------------------
+
+$effect(() => {
+  if (current !== "edit") return;
+  // A font may be installed while the app is open (perhaps because we said it's missing).
+  const look = () => lookForFonts().catch(() => {});
+  // A click anywhere else ends the line being edited.
+  const outside = (e: PointerEvent) => {
+    if ((e.target as Element | null)?.closest(".line-editor, .line-note, dialog")) return;
+    const released = new Promise<unknown>((done) => window.addEventListener("pointerup", done, { once: true }));
+    run(async () => {
+      if (await finishLine()) return;
+      // Still open, with a question: the keys go back to it (pressing the button takes them).
+      await released;
+      document.querySelector<HTMLElement>(".line-input")?.focus({ preventScroll: true });
+    });
+  };
+  window.addEventListener("focus", look);
+  window.addEventListener("pointerdown", outside, true);
+  return () => {
+    window.removeEventListener("focus", look);
+    window.removeEventListener("pointerdown", outside, true);
+  };
+});
+
+/** What can be edited on the page being read. */
+let editHint = $derived.by(() => {
+  const page = tab.editable.get(tab.page);
+  if (page?.isProtected) return i18n.t("error-edit-protected");
+  if (page?.isScan) return i18n.t("edit-hint-scan");
+  if (page?.lines.length === 0) return i18n.t(page.hasUnreadable ? "edit-hint-unreadable" : "edit-hint-none");
+  if (page?.hasUnreadable) return `${i18n.t("edit-hint")} ${i18n.t("edit-hint-some")}`;
+  return i18n.t("edit-hint");
+});
 
 type ToolButton = { tool: AnnotTool; icon: ComponentProps<typeof Icon>["name"]; label: string };
 const GROUPS: ToolButton[][] = [
@@ -95,7 +132,7 @@ function inkPath(sig: Extract<Signature, { kind: "ink" }>) {
   return sig.strokes.map((s) => `M${s.map((p) => `${p.x} ${p.y}`).join("L")}`).join(" ");
 }
 let style = $derived(
-  current && !["eraser", "redact", "signature", "text"].includes(current) ? annotate.style(current) : null,
+  current && !["eraser", "redact", "signature", "text", "edit"].includes(current) ? annotate.style(current) : null,
 );
 let marked = $derived(tab.redactions.length);
 let hasWidth = $derived(current !== null && ["pen", "rectangle", "ellipse", "line", "arrow"].includes(current));
@@ -178,6 +215,11 @@ async function run(action: (t: Tab) => Promise<unknown>) {
     <button class="icon" role="radio" aria-checked={current === null} onclick={() => choose(null)}
       title={i18n.t("annot-select")} aria-label={i18n.t("annot-select")} data-shortcut="Escape">
       <Icon name="pointer" />
+    </button>
+    <button class="edit" role="radio" aria-checked={current === "edit"} onclick={() => choose("edit")}
+      title={i18n.t("annot-edit")} data-shortcut="E">
+      <Icon name="edit-text" />
+      {i18n.t("annot-edit")}
     </button>
     {#each GROUPS as group, g (g)}
       <span class="sep" aria-hidden="true"></span>
@@ -309,6 +351,8 @@ async function run(action: (t: Tab) => Promise<unknown>) {
         </button>
       {/if}
     </div>
+  {:else if current === "edit"}
+    <p class="hint">{editHint}</p>
   {:else if current === null}
     <p class="hint">{i18n.t("annot-hint")}</p>
   {/if}
@@ -329,6 +373,18 @@ async function run(action: (t: Tab) => Promise<unknown>) {
     </button>
   </div>
 </div>
+
+{#if lineEditing.signedQuestion}
+  <ConfirmDialog
+    title={i18n.t("edit-signed-title")}
+    message={i18n.t("edit-signed")}
+    choices={[
+      { id: "edit", label: i18n.t("edit-signed-go"), primary: true },
+      { id: "cancel", label: i18n.t("cancel") },
+    ]}
+    onchoose={(id) => lineEditing.signedQuestion?.(id === "edit")}
+  />
+{/if}
 
 {#if makingSignature}
   <SignatureDialog
@@ -370,6 +426,13 @@ async function run(action: (t: Tab) => Promise<unknown>) {
   .group.end {
     margin-inline-start: auto;
   }
+  .edit {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .edit[aria-checked="true"],
   .icon[aria-checked="true"],
   .icon[aria-pressed="true"] {
     background: var(--accent);

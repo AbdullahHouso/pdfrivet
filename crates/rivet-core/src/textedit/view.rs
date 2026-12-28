@@ -24,6 +24,8 @@ pub struct EditablePage {
     pub is_scan: bool,
     /// The document is digitally signed: any change breaks the signature.
     pub is_signed: bool,
+    /// The document has a password or permissions: its text can't be changed.
+    pub is_protected: bool,
 }
 
 /// A line of text; its place in [`EditablePage::lines`] is its number.
@@ -82,6 +84,7 @@ impl Document {
         Ok(EditablePage {
             has_unreadable: !skipped.is_empty(),
             is_signed: self.is_signed(),
+            is_protected: self.rights().encrypted,
             is_scan: lines.is_empty() && pictures > 0 && skipped.is_empty(),
             lines: match place {
                 Some(place) => lines

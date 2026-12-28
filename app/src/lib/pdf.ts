@@ -7,12 +7,15 @@ import type { CompressLevel } from "./bindings/CompressLevel";
 import type { CompressReport } from "./bindings/CompressReport";
 import type { DocInfo } from "./bindings/DocInfo";
 import type { DocProperties } from "./bindings/DocProperties";
+import type { EditablePage } from "./bindings/EditablePage";
 import type { ErrorCode } from "./bindings/ErrorCode";
 import type { FieldChange } from "./bindings/FieldChange";
 import type { FontInfo } from "./bindings/FontInfo";
 import type { FormField } from "./bindings/FormField";
 import type { ImageFormat } from "./bindings/ImageFormat";
 import type { ImageLayout } from "./bindings/ImageLayout";
+import type { LineChange } from "./bindings/LineChange";
+import type { LineOutcome } from "./bindings/LineOutcome";
 import type { MergePart } from "./bindings/MergePart";
 import type { Metadata } from "./bindings/Metadata";
 import type { OutlineItem } from "./bindings/OutlineItem";
@@ -68,6 +71,11 @@ export function getAnnotationsFrom(docId: number, first: number): Promise<Annota
 /** Fonts text boxes can use: PDFRivet's own, then the installed ones. */
 export function listFonts(): Promise<FontInfo[]> {
   return invoke("list_fonts");
+}
+
+/** Looks for fonts installed or removed since the last time; true if there were any. */
+export function refreshFonts(): Promise<boolean> {
+  return invoke("refresh_fonts");
 }
 
 /** The size (points) a text box needs for `text`. */
@@ -404,6 +412,32 @@ export function flattenDocument(docId: number): Promise<PagesChanged> {
 /** Undo/redo of a page change: back to a kept state; returns the state it replaced. */
 export function swapSnapshot(docId: number, snapshot: number): Promise<PagesChanged> {
   return invoke("swap_snapshot", { docId, snapshot });
+}
+
+// --- Text already on a page -----------------------------------------------------
+
+/** The lines of text on a page that can be edited. */
+export function editableLines(docId: number, page: number): Promise<EditablePage> {
+  return invoke("editable_lines", { docId, page });
+}
+
+/** What `changeLine` would do (which font, whether it fits), without doing it. */
+export function checkLine(docId: number, page: number, change: LineChange): Promise<LineOutcome> {
+  return invoke("check_line", { docId, page, change });
+}
+
+/** Gives a line new text; `snapshot` is the state before it, for undo. */
+export function changeLine(
+  docId: number,
+  page: number,
+  change: LineChange,
+): Promise<{ snapshot: number; outcome: LineOutcome }> {
+  return invoke("change_line", { docId, page, change });
+}
+
+/** Undo/redo of a changed line (only its page changes); returns the state it replaced. */
+export function swapPageSnapshot(docId: number, page: number, snapshot: number): Promise<number> {
+  return invoke("swap_page_snapshot", { docId, page, snapshot });
 }
 
 /** Lets go of kept states that can no longer be reached by undo or redo. */

@@ -467,7 +467,7 @@ Rust types marked `#[derive(TS)]` are exported to `app/src/lib/bindings/` when
 
 ## Editing text that is already on a page
 
-Not in the app's UI yet: `rivet-cli text-lines`, `edit-line` and `render --lines` try it out.
+The Edit text tool; `rivet-cli text-lines`, `edit-line` and `render --lines` do the same without the app.
 PDFium writes pages back lossily and doesn't shape text, so `textedit/` edits the page's content
 itself, with lopdf.
 
@@ -500,3 +500,11 @@ itself, with lopdf.
   as an incremental update; PDFium opens the result. About 60 ms in a 1,400-page file. The old text
   leaves the file on save (`prune.rs`), so password-protected files can't be edited.
   `Document::check_line` tries a change on the page alone, to tell the user about it first.
+- **In the app**: `EditTextLayer.svelte` outlines a page's lines and shows the editor over the one
+  that's open; `lineBox.ts` places it. The browser can't use the file's font, so the editor shows
+  the closest one, as wide as the line; the real result is drawn on saving. `lineEdit.svelte.ts`
+  has the one open line and its questions (missing font, too long, signed document). Each pause in
+  typing runs `check_line`; answers about a font hold for the whole file. Whatever needs the
+  document as it will be (saving, closing, undo, Organize, flatten) finishes the open line first.
+- **New fonts** (`fonts.rs`): `refresh` reads only font files added or changed since, so a font
+  installed while the app is open is found when its window gets the focus back.

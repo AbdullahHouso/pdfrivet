@@ -5,15 +5,20 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { onDestroy, untrack } from "svelte";
 import AnnotationLayer from "./AnnotationLayer.svelte";
+import { annotate } from "./annotate.svelte";
 import type { LinkTarget } from "./bindings/LinkTarget";
 import type { PageLink } from "./bindings/PageLink";
+import type { PageRect } from "./bindings/PageRect";
+import EditTextLayer from "./EditTextLayer.svelte";
 import FormLayer from "./FormLayer.svelte";
 import { i18n } from "./i18n.svelte";
 import { type Degrees, rotateRect } from "./layout";
 import { liftedPixels } from "./lift";
+import { commonColor } from "./lineBox";
 import { keep, take } from "./pageCanvasCache";
 import { getLinks, type PagePixels, type RivetError, renderPage, renderRegion, toRivetError } from "./pdf";
 import type { SearchMark } from "./search.svelte";
+import { settings } from "./settings.svelte";
 import TextLayer from "./TextLayer.svelte";
 import type { Tab } from "./tabs.svelte";
 
@@ -144,6 +149,18 @@ $effect(() => {
   });
 });
 
+/** The colour most of an area of the page has (what the text there is drawn on). */
+function colorBehind(rect: PageRect): string {
+  const r = rotateRect(rect, rotation);
+  const x = Math.max(0, Math.floor(r.left * canvas.width));
+  const y = Math.max(0, Math.floor(r.top * canvas.height));
+  const w = Math.min(canvas.width, Math.ceil(r.right * canvas.width)) - x;
+  const h = Math.min(canvas.height, Math.ceil(r.bottom * canvas.height)) - y;
+  if (w <= 0 || h <= 0) return "#ffffff";
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  return ctx ? commonColor(ctx.getImageData(x, y, w, h).data) : "#ffffff";
+}
+
 function paint(pixels: { width: number; height: number; data: ImageData }) {
   canvas.width = pixels.width;
   canvas.height = pixels.height;
@@ -216,7 +233,7 @@ $effect(() => {
 <div class={["page", { loading: !rendered }]} style:width="{width}px" style:height="{height}px">
   <canvas bind:this={canvas}></canvas>
   {#if !thumbnail}
-    <TextLayer {docId} {index} {rotation} {selected} {hits} />
+    <TextLayer {docId} {index} {rotation} revision={tab?.textRevisions.get(index)} {selected} {hits} />
   {/if}
   {#each links as link, i (i)}
     {const r = $derived(rotateRect(link, rotation))}
@@ -236,6 +253,9 @@ $effect(() => {
   {/if}
   {#if !thumbnail && onfieldchange}
     <FormLayer {docId} {index} {rotation} pageHeight={height} {revision} onchanged={onfieldchange} {onerror} />
+  {/if}
+  {#if tab && !thumbnail && annotate.tool === "edit" && settings.tool === "select"}
+    <EditTextLayer {tab} {index} {width} {height} scale={width / widthPt} {rotation} {colorBehind} {onerror} />
   {/if}
 </div>
 

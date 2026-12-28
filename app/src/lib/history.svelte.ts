@@ -4,7 +4,7 @@
 // before and after. Undoing applies the step backwards.
 // Changes made in one gesture (everything one eraser stroke touched) form a
 // group that is undone and redone together. Page changes (rearranging,
-// rotating) are steps too, so one Ctrl+Z goes back through everything in order.
+// rotating) and changed lines of text are steps too, so one Ctrl+Z goes back through everything in order.
 
 import type { Annotation } from "./bindings/Annotation";
 import type { Bookmark } from "./outlineTree";
@@ -38,7 +38,14 @@ export interface RotateStep {
   turns: number;
 }
 
-export type Step = AnnotationStep | OutlineStep | PagesStep | RotateStep;
+/** A line of a page's own text was changed (undone by swapping, like `PagesStep`). */
+export interface TextStep {
+  kind: "text";
+  page: number;
+  snapshot: number;
+}
+
+export type Step = AnnotationStep | OutlineStep | PagesStep | RotateStep | TextStep;
 
 /** How many steps are kept. */
 const LIMIT = 200;

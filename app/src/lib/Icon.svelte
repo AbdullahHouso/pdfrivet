@@ -74,6 +74,8 @@ const paths = {
   redact: "M4 5h16v14H4zM7 10h10v4H7z",
   signature: "M3 17c3-1 5-9 7-9s-1 9 1 9 3-4 4-4 1 3 3 3 2-1 3-1M3 21h18",
   bookmark: "M6 3h12v18l-6-4-6 4z",
+  // Text with a pencil over it.
+  "edit-text": "M3 7V4h12v3M9 4v13M6 17h5M13 20l.8-3.2 5.4-5.4a1.7 1.7 0 0 1 2.4 2.4l-5.4 5.4z",
   text: "M5 7V4h14v3M12 4v16M9 20h6",
   bold: "M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z",
   "align-auto": "M4 6h16M4 10h16M4 14h16M4 18h16",

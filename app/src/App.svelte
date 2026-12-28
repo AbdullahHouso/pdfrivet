@@ -45,6 +45,7 @@ import {
   stepZoom,
   syncedAnchor,
 } from "./lib/layout";
+import { cancelLine, finishLine, lineEditing } from "./lib/lineEdit.svelte";
 import { fade, out, rise } from "./lib/motion";
 import OrganizeView from "./lib/organize/OrganizeView.svelte";
 import PasswordDialog from "./lib/PasswordDialog.svelte";
@@ -433,7 +434,6 @@ function ask(title: string, message: string, choices: Choice[]): Promise<string>
   });
 }
 
-/** Saves a tab (asking for a file name for "Save as"). Returns false if not saved. */
 /** Asks before applying marked redactions (they can't be undone), then applies them. */
 async function confirmRedactions(tab: Tab, action: string): Promise<boolean> {
   const answer = await ask(i18n.t("redact-confirm-title"), i18n.t("redact-confirm", { count: tab.redactions.length }), [
@@ -445,7 +445,20 @@ async function confirmRedactions(tab: Tab, action: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Saves the line of text being edited into its document. False if it can't be
+ * yet: the line is shown, with what the user has to answer.
+ */
+async function settleLine(): Promise<boolean> {
+  const tab = lineEditing.edit?.tab;
+  if (await finishLine()) return true;
+  if (tab) tabs.activate(tab.id);
+  return false;
+}
+
+/** Saves a tab (asking for a file name for "Save as"). Returns false if not saved. */
 async function saveTab(tab: Tab, saveAs = false): Promise<boolean> {
+  if (!(await settleLine())) return false;
   let path: string | null = tab.path;
   if (saveAs) {
     path = await save({
@@ -477,6 +490,7 @@ const saveChoices = (): Choice[] => [
 
 /** Closes a tab, first offering to save unsaved changes. */
 async function closeTab(tab: Tab) {
+  if (lineEditing.edit?.tab === tab && !(await settleLine())) return;
   if (tab.dirty) {
     tabs.activate(tab.id);
     const answer = await ask(i18n.t("unsaved-title"), i18n.t("unsaved-message", { name: tab.title }), saveChoices());
@@ -562,6 +576,7 @@ $effect(() => {
  * document with changes. Returns false if the user cancelled.
  */
 async function offerToSaveAll(): Promise<boolean> {
+  if (!(await settleLine())) return false;
   const unsaved = tabs.list.filter((t) => t.dirty);
   if (unsaved.length === 0) return true;
   const answer = await ask(
@@ -590,7 +605,8 @@ function showFinished(text: string, path?: string) {
 }
 
 /** Opens Organize pages for a tab (when its pages can be changed). */
-function organize(tab: Tab) {
+async function organize(tab: Tab) {
+  if (!(await settleLine())) return;
   if (!tab.info.canAssemble) {
     error = { code: "assemble-not-allowed", detail: "" };
     return;
@@ -644,6 +660,7 @@ function runTool(tool: ToolId) {
 
 /** Flattens a document's annotations and form fields, after asking. */
 async function flattenFlow(tab: Tab) {
+  if (!(await settleLine())) return;
   if (tab.redactions.length) {
     showFinished(i18n.t("organize-redactions-first"));
     return;
@@ -818,7 +835,10 @@ function onKey(e: KeyboardEvent) {
     [tabs.home && mod && key === "w", () => tabs.closeHome()],
     [!!tab && mod && key === "d", () => (showProperties = true)],
     [!!tab && mod && e.shiftKey && key === "s", () => tab && saveTab(tab, true)],
-    [!!tab && mod && !e.shiftKey && key === "s", () => tab?.dirty && saveTab(tab)],
+    [
+      !!tab && mod && !e.shiftKey && key === "s",
+      () => tab && (tab.dirty || lineEditing.pendingIn(tab)) && saveTab(tab),
+    ],
     [tabs.list.length > 0 && mod && e.key === "Tab", () => tabs.cycle(e.shiftKey ? -1 : 1)],
     [tabs.list.length > 0 && mod && !e.shiftKey && key === "t", () => tabs.showHome()],
     [!!tab && mod && (key === "=" || key === "+"), () => zoomStep(1)],
@@ -847,12 +867,22 @@ function onKey(e: KeyboardEvent) {
         annotate.tool = "text";
       },
     ],
+    // E: edit the page's own text.
+    [
+      !!tab && !typing && !mod && !e.altKey && key === "e",
+      () => {
+        if (!tab?.info.canAnnotate) return;
+        settings.tool = "select";
+        annotate.tool = "edit";
+      },
+    ],
     [!!tab && !typing && mod && !e.shiftKey && key === "z", () => tab && undoRedo(tab, -1)],
     [!!tab && !typing && mod && (key === "y" || (e.shiftKey && key === "z")), () => tab && undoRedo(tab, 1)],
     [
       !!tab && !typing && (e.key === "Delete" || e.key === "Backspace") && !!tab.selectedAnnotation,
       () => tab && deleteSelectedAnnotation(tab),
     ],
+    [!!tab && !typing && e.key === "Escape" && !!lineEditing.edit, cancelLine],
     [
       !!tab && !typing && e.key === "Escape" && (!!tab.selectedAnnotation || (annotate.open && !!annotate.tool)),
       () => {

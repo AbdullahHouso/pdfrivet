@@ -33,28 +33,34 @@ export function defaultTextStyle(): TextStyle {
   };
 }
 
-let registered = false;
+let registered: Promise<void> | null = null;
 
 /**
  * Makes PDFRivet's own fonts available to the editor under their own names:
  * the same files the engine draws with, fetched from it (like page text) and
- * handed to the browser as data.
+ * handed to the browser as data. Resolves once they can be used.
  */
-export function registerBundledFonts() {
-  if (registered || typeof document === "undefined" || typeof FontFace === "undefined") return;
-  registered = true;
+export function registerBundledFonts(): Promise<void> {
+  if (typeof document === "undefined" || typeof FontFace === "undefined") return Promise.resolve();
+  registered ??= loadBundledFonts();
+  return registered;
+}
+
+async function loadBundledFonts() {
   const faces: [string, string, string][] = [
     ["PDFRivet Rubik", "rubik", "300 900"],
     ["PDFRivet Amiri", "amiri", "400"],
     ["PDFRivet Amiri", "amiri-bold", "700"],
   ];
-  for (const [family, file, weight] of faces) {
-    fetch(`${PROTOCOL_BASE}/font/${file}`)
-      .then((r) => r.arrayBuffer())
-      .then((data) => new FontFace(family, data, { weight }).load())
-      .then((face) => document.fonts.add(face))
-      .catch((e) => console.warn("[text] font not loaded", file, e));
-  }
+  await Promise.all(
+    faces.map(([family, file, weight]) =>
+      fetch(`${PROTOCOL_BASE}/font/${file}`)
+        .then((r) => r.arrayBuffer())
+        .then((data) => new FontFace(family, data, { weight }).load())
+        .then((face) => document.fonts.add(face))
+        .catch((e) => console.warn("[text] font not loaded", file, e)),
+    ),
+  );
 }
 
 /** The CSS font-family for a text box's font, with the same fallbacks the engine uses. */
