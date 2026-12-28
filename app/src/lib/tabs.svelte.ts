@@ -103,8 +103,8 @@ export class Tab {
   readonly editable = new SvelteMap<number, EditablePage>();
   /** Goes up per page when its text changes, so its characters are read again. */
   readonly textRevisions = new SvelteMap<number, number>();
-  /** The annotation selected for moving, restyling or deleting. */
-  selectedAnnotation = $state<{ page: number; id: string } | null>(null);
+  /** The annotations selected for moving, recolouring or deleting: one or more, all on one page. */
+  selectedAnnotations = $state.raw<{ page: number; ids: readonly string[] } | null>(null);
 
   constructor(id: number, docId: number, path: string, info: DocInfo) {
     this.id = id;
@@ -113,6 +113,49 @@ export class Tab {
     this.info = info;
     this.pagesRtl = info.rtl;
     this.search = new DocSearch(docId);
+  }
+
+  /** The selected annotation when it's the only one (null when several are selected). */
+  get selectedAnnotation(): { page: number; id: string } | null {
+    const s = this.selectedAnnotations;
+    return s?.ids.length === 1 ? { page: s.page, id: s.ids[0] } : null;
+  }
+
+  set selectedAnnotation(value: { page: number; id: string } | null) {
+    this.selectAnnotations(value?.page ?? 0, value ? [value.id] : []);
+  }
+
+  /** Selects annotations of a page; `adding` keeps the ones already selected there. */
+  selectAnnotations(page: number, ids: readonly string[], adding = false) {
+    const before = adding && this.selectedAnnotations?.page === page ? this.selectedAnnotations.ids : [];
+    const all = [...new Set([...before, ...ids])];
+    this.selectedAnnotations = all.length > 0 ? { page, ids: all } : null;
+  }
+
+  /** Adds an annotation to the selection, or takes it out (on another page, the selection starts over). */
+  toggleAnnotation(page: number, id: string) {
+    if (this.isSelected(page, id)) this.deselectAnnotation(id);
+    else this.selectAnnotations(page, [id], true);
+  }
+
+  isSelected(page: number, id: string): boolean {
+    return this.selectedAnnotations?.page === page && this.selectedAnnotations.ids.includes(id);
+  }
+
+  deselectAnnotation(id: string) {
+    const s = this.selectedAnnotations;
+    if (s?.ids.includes(id))
+      this.selectAnnotations(
+        s.page,
+        s.ids.filter((x) => x !== id),
+      );
+  }
+
+  /** A selected annotation got a new id (see `History.rename`). */
+  renameSelected(oldId: string, newId: string) {
+    const s = this.selectedAnnotations;
+    if (oldId !== newId && s?.ids.includes(oldId))
+      this.selectedAnnotations = { ...s, ids: s.ids.map((x) => (x === oldId ? newId : x)) };
   }
 
   /** The revision each page last painted (see `whenPainted`). */

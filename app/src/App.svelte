@@ -13,7 +13,7 @@ import {
   applyRedactions,
   markSelection,
   redo,
-  remove as removeAnnotation,
+  removeMany as removeAnnotations,
   undo,
 } from "./lib/annotate.svelte";
 import type { Metadata } from "./lib/bindings/Metadata";
@@ -311,10 +311,10 @@ async function undoRedo(tab: Tab, direction: 1 | -1) {
   }
 }
 
-function deleteSelectedAnnotation(tab: Tab) {
-  const sel = tab.selectedAnnotation;
-  const a = sel && tab.annotations.get(sel.page)?.find((x) => x.id === sel.id);
-  if (sel && a) removeAnnotation(tab, sel.page, a).catch((e) => (error = toRivetError(e)));
+function deleteSelectedAnnotations(tab: Tab) {
+  const sel = tab.selectedAnnotations;
+  const list = sel && tab.annotations.get(sel.page)?.filter((a) => sel.ids.includes(a.id));
+  if (sel && list) removeAnnotations(tab, sel.page, list).catch((e) => (error = toRivetError(e)));
 }
 
 let sidebar = $state<Sidebar>();
@@ -879,20 +879,27 @@ function onKey(e: KeyboardEvent) {
     [!!tab && !typing && mod && !e.shiftKey && key === "z", () => tab && undoRedo(tab, -1)],
     [!!tab && !typing && mod && (key === "y" || (e.shiftKey && key === "z")), () => tab && undoRedo(tab, 1)],
     [
-      !!tab && !typing && (e.key === "Delete" || e.key === "Backspace") && !!tab.selectedAnnotation,
-      () => tab && deleteSelectedAnnotation(tab),
+      !!tab && !typing && (e.key === "Delete" || e.key === "Backspace") && !!tab.selectedAnnotations,
+      () => tab && deleteSelectedAnnotations(tab),
     ],
     [!!tab && !typing && e.key === "Escape" && !!lineEditing.edit, cancelLine],
     [
-      !!tab && !typing && e.key === "Escape" && (!!tab.selectedAnnotation || (annotate.open && !!annotate.tool)),
+      !!tab && !typing && e.key === "Escape" && (!!tab.selectedAnnotations || (annotate.open && !!annotate.tool)),
       () => {
-        if (tab?.selectedAnnotation) tab.selectedAnnotation = null;
+        if (tab?.selectedAnnotations) tab.selectedAnnotation = null;
         else annotate.tool = null;
       },
     ],
     // Selected text: copy, select everything, clear.
     [!!tab && !typing && mod && !e.shiftKey && key === "c" && !isEmpty(tab.selection), () => tab && copySelection(tab)],
-    [!!tab && !typing && mod && !e.shiftKey && key === "a", () => tab && selectAll(tab)],
+    [
+      !!tab && !typing && mod && !e.shiftKey && key === "a",
+      () => {
+        // With the Select area tool, everything written or drawn on the page; the text otherwise.
+        if (annotate.open && annotate.tool === "area") viewer?.selectAllAnnotations();
+        else if (tab) selectAll(tab);
+      },
+    ],
     [
       !!tab && !typing && e.key === "Escape" && !!tab.selection,
       () => {

@@ -256,6 +256,12 @@ annotate-tools = Annotation tools
 annotate-close = Close annotation tools
 annot-select = Select and move annotations
 annot-hint = Pick a tool. Highlight, underline, strikeout and redact work on text you select, or on an area you drag over (for scans and pictures).
+annot-area = Select an area
+annot-area-hint = Drag over what you want to select. Shift+click adds or removes one.
+annot-selected = { $count ->
+    [one] 1 selected
+   *[other] { $count } selected
+}
 annot-highlight = Highlight
 annot-underline = Underline
 annot-strikeout = Strikeout

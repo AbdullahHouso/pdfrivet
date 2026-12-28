@@ -4,7 +4,7 @@ import type { DocInfo } from "./bindings/DocInfo";
 const closeDocument = vi.fn(async () => {});
 vi.mock("./pdf", () => ({ closeDocument: (...a: unknown[]) => closeDocument(...(a as [])) }));
 
-const { tabs } = await import("./tabs.svelte");
+const { Tab, tabs } = await import("./tabs.svelte");
 
 const info: DocInfo = {
   pageCount: 10,
@@ -118,5 +118,38 @@ describe("side by side", () => {
     expect(tabs.panes).toHaveLength(0);
     tabs.closeHome();
     expect(tabs.panes.map((t) => t.id)).toEqual([b.id]);
+  });
+});
+
+describe("selected annotations", () => {
+  const tab = new Tab(20, 20, "/docs/notes.pdf", info);
+
+  it("adds and removes one at a time", () => {
+    tab.toggleAnnotation(2, "a");
+    expect(tab.selectedAnnotation).toEqual({ page: 2, id: "a" });
+    tab.toggleAnnotation(2, "b");
+    expect(tab.selectedAnnotations).toEqual({ page: 2, ids: ["a", "b"] });
+    // Several: there's no single one to resize or comment on.
+    expect(tab.selectedAnnotation).toBeNull();
+    tab.toggleAnnotation(2, "a");
+    tab.toggleAnnotation(2, "b");
+    expect(tab.selectedAnnotations).toBeNull();
+  });
+
+  it("starts over on another page", () => {
+    tab.selectAnnotations(2, ["a", "b"]);
+    tab.selectAnnotations(3, ["c"], true);
+    expect(tab.selectedAnnotations).toEqual({ page: 3, ids: ["c"] });
+  });
+
+  it("adds an area's annotations without repeating any", () => {
+    tab.selectAnnotations(2, ["a", "b"]);
+    tab.selectAnnotations(2, ["b", "c"], true);
+    expect(tab.selectedAnnotations?.ids).toEqual(["a", "b", "c"]);
+    // An empty area with Shift keeps them; without it clears them.
+    tab.selectAnnotations(2, [], true);
+    expect(tab.selectedAnnotations?.ids).toHaveLength(3);
+    tab.selectAnnotations(2, []);
+    expect(tab.selectedAnnotations).toBeNull();
   });
 });

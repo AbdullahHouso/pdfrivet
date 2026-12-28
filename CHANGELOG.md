@@ -13,6 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - If the longer text doesn't fit above what's below it, you can shrink it or keep its size. Digitally signed documents get a warning first, as any change breaks the signature.
 - Not yet: moving what's below a paragraph out of its way, scanned pages, and password-protected files.
 
+### Annotate
+- Select several drawings, notes, text boxes, shapes and signatures at once, then move, recolour or delete them together; one Ctrl+Z undoes it. Drag over them with the new Select an area tool (next to the arrow; Ctrl+A there selects everything on the page), or Shift+click or Ctrl+click them one by one. Highlights can be added with a click, and stay on their text when the others move.
+
 ### Fixed
 - After applying redactions, selecting text on the page no longer uses the old text.
 - In Arabic, the side panel's scrollbar no longer sits right next to the page's: both are on the right.

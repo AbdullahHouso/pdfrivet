@@ -13,6 +13,8 @@ import {
   simplify,
   toPx,
   topmostAt,
+  touches,
+  unionRect,
 } from "./annotGeometry";
 import type { Annotation } from "./bindings/Annotation";
 import { unrotatePoint } from "./layout";
@@ -158,5 +160,76 @@ describe("simplify", () => {
       { x: 10, y: 10 },
     ];
     expect(simplify(corner, 0.5)).toEqual([corner[0], corner[2], corner[3]]);
+  });
+});
+
+describe("touches", () => {
+  // Fractions are × 1000 across and × 2000 down.
+  const area = (left: number, top: number, width: number, height: number) => ({ left, top, width, height });
+
+  it("follows the strokes of a drawing, not the box around it", () => {
+    const l = annotation({
+      kind: "ink",
+      strokes: [
+        [
+          { x: 0.1, y: 0.1 },
+          { x: 0.1, y: 0.2 },
+          { x: 0.3, y: 0.2 },
+        ],
+      ],
+    });
+    expect(touches(l, area(200, 220, 50, 50), box)).toBe(false);
+    expect(touches(l, area(200, 380, 50, 50), box)).toBe(true);
+    // A small area crossed between two points of the stroke.
+    expect(touches(l, area(95, 300, 10, 4), box)).toBe(true);
+    // The whole drawing inside.
+    expect(touches(l, area(0, 0, 1000, 2000), box)).toBe(true);
+  });
+
+  it("finds a single dot", () => {
+    const dot = annotation({ kind: "ink", strokes: [[{ x: 0.5, y: 0.5 }]] });
+    expect(touches(dot, area(490, 990, 20, 20), box)).toBe(true);
+    expect(touches(dot, area(520, 990, 20, 20), box)).toBe(false);
+  });
+
+  it("crosses a line anywhere along it", () => {
+    const line = annotation({ kind: "line", from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, arrow: false });
+    expect(touches(line, area(480, 990, 40, 20), box)).toBe(true);
+    expect(touches(line, area(600, 100, 100, 100), box)).toBe(false);
+  });
+
+  it("leaves out an empty shape when the area is inside it", () => {
+    for (const kind of ["square", "circle"] as const) {
+      const inside = area(190, 290, 20, 20);
+      expect(touches(annotation({ kind, fill: null }), inside, box)).toBe(false);
+      expect(touches(annotation({ kind, fill: { r: 0, g: 0, b: 0 } }), inside, box)).toBe(true);
+      expect(touches(annotation({ kind, fill: null }), area(50, 280, 100, 40), box)).toBe(true);
+      expect(touches(annotation({ kind, fill: null }), area(0, 0, 900, 900), box)).toBe(true);
+    }
+    // In the corner of an ellipse's box, outside the ellipse.
+    expect(touches(annotation({ kind: "circle", fill: null }), area(95, 195, 15, 15), box)).toBe(false);
+  });
+
+  it("works on a rotated view", () => {
+    const note = annotation({ kind: "note" });
+    for (const rotation of [0, 90, 180, 270] as const) {
+      const turned: PageBox = { width: 1000, height: 1000, rotation };
+      const at = toPx({ x: 0.2, y: 0.15 }, turned);
+      expect(touches(note, area(at.x - 5, at.y - 5, 10, 10), turned)).toBe(true);
+      const away = toPx({ x: 0.8, y: 0.9 }, turned);
+      expect(touches(note, area(away.x - 5, away.y - 5, 10, 10), turned)).toBe(false);
+    }
+  });
+});
+
+describe("unionRect", () => {
+  it("goes around all of them", () => {
+    expect(unionRect([])).toBeNull();
+    expect(
+      unionRect([
+        { left: 0.1, top: 0.5, right: 0.2, bottom: 0.6 },
+        { left: 0.4, top: 0.1, right: 0.5, bottom: 0.2 },
+      ]),
+    ).toEqual({ left: 0.1, top: 0.1, right: 0.5, bottom: 0.6 });
   });
 });

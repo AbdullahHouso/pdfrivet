@@ -32,3 +32,8 @@ export function isTyping(target: EventTarget | null): boolean {
     (target instanceof HTMLElement && target.isContentEditable)
   );
 }
+
+/** Shift or Ctrl (⌘) with a click or drag: adds to the selection instead of replacing it. */
+export function addsToSelection(e: MouseEvent): boolean {
+  return e.shiftKey || e.ctrlKey || e.metaKey;
+}

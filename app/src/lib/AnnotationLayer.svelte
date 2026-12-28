@@ -15,11 +15,14 @@ import {
   lighter,
   PALETTE,
   placeSignature,
+  recolored,
   remove,
+  removeMany,
   startText,
   toHex,
   unmarkRedaction,
   update,
+  updateMany,
   worksOnLayer,
 } from "./annotate.svelte";
 import {
@@ -38,13 +41,14 @@ import {
   simplify,
   toPx,
   topmostAt,
+  unionRect,
 } from "./annotGeometry";
 import type { Annotation } from "./bindings/Annotation";
 import type { Color } from "./bindings/Color";
 import type { PagePoint } from "./bindings/PagePoint";
 import Icon from "./Icon.svelte";
 import { i18n } from "./i18n.svelte";
-import { modalOpen } from "./keys";
+import { addsToSelection, modalOpen } from "./keys";
 import type { Degrees } from "./layout";
 import { fade, out, pop, rise } from "./motion";
 import { getAnnotations, type RivetError, setAnnotationHidden, toRivetError } from "./pdf";
@@ -341,7 +345,18 @@ function onShapeDown(e: PointerEvent, a: Annotation) {
   if (e.button !== 0 || drawingTool) return;
   e.preventDefault();
   e.stopPropagation();
+  // The last group is still being put down.
+  if (groupDrag) return;
   tab.selection = null;
+  if (addsToSelection(e)) {
+    tab.toggleAnnotation(index, a.id);
+    return;
+  }
+  // One of several selected: they move together (a click alone selects just this one).
+  if (group.length > 1 && tab.isSelected(index, a.id)) {
+    startGroupDrag(e, a.id);
+    return;
+  }
   tab.selectedAnnotation = { page: index, id: a.id };
   if (!canMove(a)) return;
   startDrag(e, a, "move");
@@ -444,6 +459,138 @@ async function onDragUp(e: PointerEvent) {
   }
 }
 
+// --- Several at once -------------------------------------------------------
+
+/** The selected annotations, when there are several (one alone has its handles and comment). */
+let group = $derived.by(() => {
+  const s = tab.selectedAnnotations;
+  return s?.page === index && s.ids.length > 1 ? list.filter((a) => s.ids.includes(a.id)) : [];
+});
+
+type GroupDrag = {
+  pointerId: number;
+  start: { x: number; y: number };
+  /** What moves (text markup stays on its text). */
+  items: Annotation[];
+  /** The one that was pressed, or null for the space between them. */
+  pressed: string | null;
+  dx: number;
+  dy: number;
+  movedEnough: boolean;
+  /** See `Drag`: the same, for all of them together. */
+  lift: Promise<Lifted | null>;
+  lifted: Lifted | null;
+  /** Put down, and shown there until the page has them. */
+  dropped: boolean;
+};
+let groupDrag = $state.raw<GroupDrag | null>(null);
+
+function startGroupDrag(e: PointerEvent, pressed: string | null) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (groupDrag) return;
+  const items = group.filter(canMove);
+  const area = unionRect(items.map((a) => a.rect));
+  layer.setPointerCapture(e.pointerId);
+  const lift = area
+    ? tab
+        .liftArea(index, area, () => setHidden(items, true))
+        .catch((err) => {
+          fail(err);
+          return null;
+        })
+    : Promise.resolve(null);
+  groupDrag = {
+    pointerId: e.pointerId,
+    start: pointer(e),
+    items,
+    pressed,
+    dx: 0,
+    dy: 0,
+    movedEnough: false,
+    lift,
+    lifted: null,
+    dropped: false,
+  };
+}
+
+/** Hides or shows annotations in the document; every one is tried, then a failure is reported. */
+async function setHidden(items: Annotation[], hidden: boolean) {
+  const results = await Promise.allSettled(items.map((a) => setAnnotationHidden(tab.docId, index, a.id, hidden)));
+  const failed = results.find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+function onGroupMove(e: PointerEvent) {
+  const d = groupDrag;
+  if (!d || d.dropped || e.pointerId !== d.pointerId || d.items.length === 0) return;
+  const p = pointer(e);
+  const dx = p.x - d.start.x;
+  const dy = p.y - d.start.y;
+  if (!d.movedEnough && Math.hypot(dx, dy) < 3) return;
+  groupDrag = { ...d, dx, dy, movedEnough: true };
+  if (!d.movedEnough) {
+    d.lift.then((lifted) => {
+      if (!groupDrag || groupDrag.lift !== d.lift) return;
+      lifted?.apply();
+      groupDrag = { ...groupDrag, lifted };
+      if (!groupDrag.dropped) tab.bumpPage(index);
+    });
+  }
+}
+
+async function onGroupUp(e: PointerEvent) {
+  const d = groupDrag;
+  if (!d || d.dropped || e.pointerId !== d.pointerId) return;
+  layer.releasePointerCapture(e.pointerId);
+  groupDrag = { ...d, dropped: true };
+  if (!d.movedEnough) tab.selectedAnnotation = d.pressed ? { page: index, id: d.pressed } : null;
+  try {
+    // As for one: shown again and moved before the page renders once more.
+    await d.lift;
+    await setHidden(d.items, false);
+    if (d.movedEnough) {
+      const from = fromPx(d.start.x, d.start.y, box);
+      const to = fromPx(d.start.x + d.dx, d.start.y + d.dy, box);
+      await updateMany(
+        tab,
+        index,
+        d.items.map((a) => ({ before: a, after: moved(a, to.x - from.x, to.y - from.y) })),
+      );
+      await tab.whenPainted(index);
+    }
+  } catch (err) {
+    fail(err);
+    tab.bumpPage(index);
+  } finally {
+    groupDrag = null;
+  }
+}
+
+/** Where the group is (px), with the frame of each of its annotations. */
+let groupFrame = $derived.by(() => {
+  const d = groupDrag?.movedEnough ? groupDrag : null;
+  const items = d?.items ?? group;
+  const all = unionRect(items.map((a) => a.rect));
+  if (!all || items.length < (d ? 1 : 2)) return null;
+  const shift = (r: ReturnType<typeof rectToPx>) => ({ ...r, left: r.left + (d?.dx ?? 0), top: r.top + (d?.dy ?? 0) });
+  return {
+    r: shift(rectToPx(all, box)),
+    items: items.map((a) => ({ id: a.id, r: shift(rectToPx(a.rect, box)) })),
+  };
+});
+
+/** What a colour applies to (signatures and pictures keep theirs). */
+let colorable = $derived(group.filter((a) => a.editable && a.kind.kind !== "stamp"));
+
+function recolorGroup(color: Color) {
+  updateMany(
+    tab,
+    index,
+    colorable.map((a) => ({ before: a, after: recolored(a, color) })),
+  ).catch(fail);
+}
+
 /** The annotation just dropped, shown until the page has re-rendered with it. */
 let dropped = $state<Annotation | null>(null);
 let droppedFrom: Annotation | null = null;
@@ -454,6 +601,17 @@ const MOVES_AS_PIXELS = ["freeText", "stamp"];
 
 /** Where the lifted pixels go: their place on the page, shifted as the annotation moved. */
 let movingPixels = $derived.by(() => {
+  if (groupDrag?.movedEnough) {
+    const { lifted: g, dx, dy } = groupDrag;
+    if (!g) return null;
+    return {
+      image: g.image,
+      left: g.box.left * width + dx,
+      top: g.box.top * height + dy,
+      width: g.box.width * width,
+      height: g.box.height * height,
+    };
+  }
   const lifted = drag?.movedEnough ? drag.lifted : droppedLift;
   const from = drag?.movedEnough ? drag.original : droppedFrom;
   const to = drag?.movedEnough ? drag.preview : dropped;
@@ -482,12 +640,14 @@ function onPointerDown(e: PointerEvent) {
 }
 
 function onPointerMove(e: PointerEvent) {
-  if (drag) onDragMove(e);
+  if (groupDrag) onGroupMove(e);
+  else if (drag) onDragMove(e);
   else onLayerMove(e);
 }
 
 function onPointerUp(e: PointerEvent) {
-  if (drag) onDragUp(e);
+  if (groupDrag) onGroupUp(e);
+  else if (drag) onDragUp(e);
   else onLayerUp(e);
 }
 
@@ -541,14 +701,8 @@ function flushComment() {
 }
 
 async function recolor(a: Annotation, color: Color) {
-  const kind = a.kind;
-  let next: Annotation = { ...a, color };
-  // A filled shape keeps a lighter fill of its new colour.
-  if ((kind.kind === "square" || kind.kind === "circle") && kind.fill) {
-    next = { ...next, kind: { ...kind, fill: lighter(color) } };
-  }
   try {
-    await update(tab, index, a, next);
+    await update(tab, index, a, recolored(a, color));
   } catch (err) {
     fail(err);
   }
@@ -600,6 +754,7 @@ $effect(() => {
 // A double-click on a text box edits it. (The layer gets it: the first click
 // started a possible drag, which captures the pointer.)
 function onDoubleClick(e: MouseEvent) {
+  if (addsToSelection(e)) return;
   const p = pointer(e);
   const boxes = list.filter((a) => a.kind.kind === "freeText" && a.editable);
   const a = topmostAt(boxes, p.x, p.y, box);
@@ -640,10 +795,11 @@ let menuWidth = $state(260);
  * page. The comment box goes under the annotation (or under the menu).
  */
 let menuPos = $derived.by(() => {
-  if (!frame) return null;
-  const { r } = frame;
+  const r = frame?.r ?? groupFrame?.r;
+  if (!r) return null;
   const below = r.top < 52;
-  const y = below ? r.top + r.height + 8 : r.top - 44;
+  // A group can be as tall as the page: its menu stays on it.
+  const y = below ? (frame ? r.top + r.height + 8 : Math.min(r.top + r.height + 8, height - 44)) : r.top - 44;
   return {
     x: Math.max(4, Math.min(r.left, width - menuWidth - 4)),
     y,
@@ -708,6 +864,15 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
     <!-- Invisible shapes to click: drawings, shapes and notes. Text markup is
          clicked through the text (see Viewer). -->
     {#if !drawingTool}
+      <!-- The space between several selected ones moves them too (under them, so each can still be clicked). -->
+      {#if groupFrame && group.some(canMove)}
+        {const { r } = $derived(groupFrame)}
+        <rect class="hit fill text" x={r.left - 6} y={r.top - 6} width={r.width + 12} height={r.height + 12}
+          onpointerdown={(e) => {
+            // With Shift or Ctrl, dragging here selects more (see Viewer).
+            if (e.button === 0 && !addsToSelection(e)) startGroupDrag(e, null);
+          }} />
+      {/if}
       {#each list as a (a.id)}
         {#if a.kind.kind === "ink"}
           {#each a.kind.strokes as stroke, i (i)}
@@ -793,6 +958,16 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
       {/if}
     {/if}
 
+    <!-- Several selected: a frame around each, and one around them all. -->
+    {#if groupFrame}
+      {const { r, items } = $derived(groupFrame)}
+      {#each items as item (item.id)}
+        <rect class="frame member" x={item.r.left - 2} y={item.r.top - 2} width={item.r.width + 4}
+          height={item.r.height + 4} />
+      {/each}
+      <rect class="frame" x={r.left - 6} y={r.top - 6} width={r.width + 12} height={r.height + 12} />
+    {/if}
+
     <!-- The selection frame and its handles. -->
     {#if frame}
       {const { a, r } = $derived(frame)}
@@ -865,6 +1040,26 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
       </button>
     </div>
   {/each}
+
+  {#if group.length > 1 && menuPos && !groupDrag}
+    <div class="annot-menu" in:pop out:out role="toolbar" aria-label={i18n.t("annot-selected", { count: group.length })}
+      style:left="{menuPos.x}px" style:top="{menuPos.y}px" bind:clientWidth={menuWidth}>
+      <span class="count" dir={i18n.dir}>{i18n.t("annot-selected", { count: group.length })}</span>
+      <span class="sep" aria-hidden="true"></span>
+      {#if colorable.length > 0}
+        {#each PALETTE as color (toHex(color))}
+          <button class="swatch" style:background={toHex(color)}
+            aria-pressed={colorable.every((a) => toHex(a.color) === toHex(color))} aria-label={toHex(color)}
+            onclick={() => recolorGroup(color)}></button>
+        {/each}
+        <span class="sep" aria-hidden="true"></span>
+      {/if}
+      <button class="icon" title={i18n.t("annot-delete")} aria-label={i18n.t("annot-delete")} data-shortcut="Delete"
+        onclick={() => removeMany(tab, index, group).catch(fail)}>
+        <Icon name="trash" />
+      </button>
+    </div>
+  {/if}
 
   {#if selected && menuPos && !drag}
     {const a = $derived(selected)}
@@ -1023,6 +1218,16 @@ let draftStyle = $derived(tool ? annotate.style(tool) : null);
     stroke-width: 1.5;
     stroke-dasharray: 4 3;
     pointer-events: none;
+  }
+  .frame.member {
+    stroke-width: 1;
+    stroke-dasharray: none;
+    opacity: 0.6;
+  }
+  .count {
+    padding-inline: 6px;
+    font-size: 13px;
+    white-space: nowrap;
   }
   .handle {
     fill: var(--surface);

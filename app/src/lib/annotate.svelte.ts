@@ -47,12 +47,13 @@ export type AnnotTool =
   | "eraser"
   | "signature"
   | "redact"
-  | "edit";
+  | "edit"
+  | "area";
 
 /** Tools that draw on or click the annotation layer. (Markup and redaction work
- * on text or areas, through the Viewer; editing text has a layer of its own.) */
+ * on text or areas, and selecting an area, through the Viewer; editing text has a layer of its own.) */
 export function worksOnLayer(tool: AnnotTool | null): boolean {
-  return tool !== null && tool !== "edit" && !worksOnText(tool);
+  return tool !== null && tool !== "edit" && tool !== "area" && !worksOnText(tool);
 }
 
 /** Tools that mark selected text. */
@@ -105,6 +106,7 @@ const DEFAULTS: Record<AnnotTool, ToolStyle> = {
   signature: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
   redact: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
   edit: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
+  area: { color: hex("#1b1c20"), width: 1, opacity: 1, fill: false },
 };
 
 /** A fill that keeps the outline visible: the colour mixed with white. */
@@ -212,13 +214,34 @@ export async function add(tab: Tab, page: number, a: Annotation): Promise<Annota
 
 /** Replaces `before` with `after` (same id); returns the result. */
 export async function update(tab: Tab, page: number, before: Annotation, after: Annotation): Promise<Annotation> {
+  const result = await updateOne(tab, page, before, after);
+  changed(tab, page);
+  return result;
+}
+
+/**
+ * Changes several annotations of a page as one undo step. The page renders
+ * once, at the end, so no in-between state shows (also when one of them fails:
+ * those already changed stay changed, and can be undone).
+ */
+export async function updateMany(tab: Tab, page: number, changes: { before: Annotation; after: Annotation }[]) {
+  if (changes.length === 0) return;
+  tab.history.beginGroup();
+  try {
+    for (const { before, after } of changes) await updateOne(tab, page, before, after);
+  } finally {
+    tab.history.endGroup();
+    changed(tab, page);
+  }
+}
+
+async function updateOne(tab: Tab, page: number, before: Annotation, after: Annotation): Promise<Annotation> {
   const id = await updateAnnotation(tab.docId, page, after);
   // An annotation without a name gets one the first time it's changed.
   tab.history.rename(before.id, id);
   const result = { ...after, id };
   tab.history.record({ page, before: { ...before, id }, after: result });
-  if (tab.selectedAnnotation?.id === before.id) tab.selectedAnnotation = { page, id };
-  changed(tab, page);
+  tab.renameSelected(before.id, id);
   return result;
 }
 
@@ -275,15 +298,24 @@ export async function placeSignature(
   });
 }
 
-export async function remove(tab: Tab, page: number, a: Annotation) {
-  // Its replies go with it (one undo step brings them all back).
-  const replies = a.replyTo ? [] : (await getAnnotations(tab.docId, page)).filter((r) => r.replyTo === a.id);
+export function remove(tab: Tab, page: number, a: Annotation): Promise<void> {
+  return removeMany(tab, page, [a]);
+}
+
+/** Deletes annotations of a page as one undo step (the page renders once, at the end). */
+export async function removeMany(tab: Tab, page: number, list: Annotation[]) {
+  if (list.length === 0) return;
+  // Their replies go with them (undo brings them all back).
+  const ids = new Set(list.map((a) => a.id));
+  const replies = list.every((a) => a.replyTo)
+    ? []
+    : (await getAnnotations(tab.docId, page)).filter((r) => r.replyTo && ids.has(r.replyTo) && !ids.has(r.id));
   tab.history.beginGroup();
   try {
-    for (const reply of replies) await removeOne(tab, page, reply);
-    await removeOne(tab, page, a);
+    for (const a of [...replies, ...list]) await removeOne(tab, page, a);
   } finally {
     tab.history.endGroup();
+    changed(tab, page);
   }
 }
 
@@ -291,8 +323,16 @@ async function removeOne(tab: Tab, page: number, a: Annotation) {
   // Deleted annotations stay in the document, hidden, so undo restores them exactly.
   await deleteAnnotation(tab.docId, page, a.id);
   tab.history.record({ page, before: a, after: null });
-  if (tab.selectedAnnotation?.id === a.id) tab.selectedAnnotation = null;
-  changed(tab, page);
+  tab.deselectAnnotation(a.id);
+}
+
+/** The annotation in another colour (a filled shape keeps a lighter fill of it). */
+export function recolored(a: Annotation, color: Color): Annotation {
+  const kind = a.kind;
+  if ((kind.kind === "square" || kind.kind === "circle") && kind.fill) {
+    return { ...a, color, kind: { ...kind, fill: lighter(color) } };
+  }
+  return { ...a, color };
 }
 
 /** Changes an annotation's comment. */
@@ -326,7 +366,7 @@ async function applyOutline(tab: Tab, items: Bookmark[]) {
   tab.dirty = true;
 }
 
-/** Applies a step of the history: forwards (redo) or backwards (undo). */
+/** Applies a step of the history: forwards (redo) or backwards (undo). The caller re-renders the page. */
 async function apply(tab: Tab, page: number, from: Annotation | null, to: Annotation | null) {
   if (from && to) {
     await updateAnnotation(tab.docId, page, to);
@@ -337,7 +377,25 @@ async function apply(tab: Tab, page: number, from: Annotation | null, to: Annota
     await deleteAnnotation(tab.docId, page, from.id);
   }
   tab.selectedAnnotation = null;
-  changed(tab, page);
+}
+
+/** Applies the steps of one undo or redo, in the given order. */
+async function applySteps(tab: Tab, steps: Step[], forwards: boolean) {
+  // Pages render once, after all their annotations changed, so no in-between state shows.
+  const pages = new Set<number>();
+  try {
+    for (const step of steps) {
+      if (step.kind === "outline") await applyOutline(tab, forwards ? step.after : step.before);
+      else if (step.kind === "text") await applyTextStep(tab, step);
+      else if (step.kind) await applyPageStep(tab, step, forwards);
+      else {
+        pages.add(step.page);
+        await apply(tab, step.page, forwards ? step.before : step.after, forwards ? step.after : step.before);
+      }
+    }
+  } finally {
+    for (const page of pages) changed(tab, page);
+  }
 }
 
 /** Undo and redo of a changed line both swap the document with the state kept for it. */
@@ -359,12 +417,7 @@ export async function undo(tab: Tab): Promise<number | null> {
   if (!(await finishLine())) return null;
   const steps = tab.history.undo();
   if (!steps) return null;
-  for (const step of [...steps].reverse()) {
-    if (step.kind === "outline") await applyOutline(tab, step.before);
-    else if (step.kind === "text") await applyTextStep(tab, step);
-    else if (step.kind) await applyPageStep(tab, step, false);
-    else await apply(tab, step.page, step.after, step.before);
-  }
+  await applySteps(tab, [...steps].reverse(), false);
   return pageOf(steps);
 }
 
@@ -372,12 +425,7 @@ export async function redo(tab: Tab): Promise<number | null> {
   if (!(await finishLine())) return null;
   const steps = tab.history.redo();
   if (!steps) return null;
-  for (const step of steps) {
-    if (step.kind === "outline") await applyOutline(tab, step.after);
-    else if (step.kind === "text") await applyTextStep(tab, step);
-    else if (step.kind) await applyPageStep(tab, step, true);
-    else await apply(tab, step.page, step.before, step.after);
-  }
+  await applySteps(tab, steps, true);
   return pageOf(steps);
 }
 

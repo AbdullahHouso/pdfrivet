@@ -256,6 +256,14 @@ annotate-tools = أدوات التعليق
 annotate-close = إغلاق أدوات التعليق
 annot-select = تحديد التعليقات ونقلها
 annot-hint = اختر أداة. التظليل والتسطير والشطب والتنقيح تعمل على النص الذي تحدده، أو على منطقة تسحب فوقها (للصفحات الممسوحة والصور).
+annot-area = تحديد منطقة
+annot-area-hint = اسحب فوق ما تريد تحديده. اضغط Shift مع النقر لإضافة عنصر أو إزالته.
+annot-selected = { $count ->
+    [one] عنصر واحد محدد
+    [two] عنصران محددان
+    [few] { $count } عناصر محددة
+   *[other] { $count } عنصرًا محددًا
+}
 annot-highlight = تظليل
 annot-underline = تسطير
 annot-strikeout = شطب

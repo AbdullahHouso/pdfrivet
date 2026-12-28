@@ -229,6 +229,12 @@ Rust types marked `#[derive(TS)]` are exported to `app/src/lib/bindings/` when
   differ between before and after are the annotation as drawn (`lift.ts`). Text boxes and pictures
   move as those pixels, so they keep their exact look (another app's font included). A plain
   click leaves the page's image as it was.
+- **Several at once:** `tab.selectedAnnotations` holds the selected ids, all on one page;
+  `tab.selectedAnnotation` is the only one, or null, so handles, comments and text styling apply to
+  one alone. A group is lifted in one go (the area around all of them), so it moves as pixels.
+  `updateMany` and `removeMany` make one undo step and render the page once, at the end; undo and
+  redo do the same. The Select area tool drags its rectangle in `Viewer.svelte` (`touches` in
+  `annotGeometry.ts` decides what it picks); text markup is left out, as it can't move.
 - **Deleting** hides the annotation and marks it (`PDFRivetDeleted`); undo restores it exactly.
   Saving leaves marked annotations out of the *written file* (lopdf, `prune.rs`), so undo still
   works afterwards. While an annotation is dragged it's hidden the same way (flag only), so only

@@ -157,7 +157,7 @@ function startsPage(i: number): boolean {
             {thread}
             docId={tab.docId}
             aspect={pageAspect(thread.page)}
-            selected={tab.selectedAnnotation?.page === thread.page && tab.selectedAnnotation.id === thread.annotation.id}
+            selected={tab.isSelected(thread.page, thread.annotation.id)}
             {canEdit}
             {canReply}
             onselect={() => select(thread)}

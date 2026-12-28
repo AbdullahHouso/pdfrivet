@@ -138,6 +138,96 @@ export function topmostAt(list: Annotation[], x: number, y: number, box: PageBox
   return null;
 }
 
+type PxRect = { left: number; top: number; width: number; height: number };
+
+function overlap(a: PxRect, b: PxRect): boolean {
+  return (
+    a.left <= b.left + b.width && a.left + a.width >= b.left && a.top <= b.top + b.height && a.top + a.height >= b.top
+  );
+}
+
+/** Whether the segment a–b has a point inside `r` (Liang–Barsky clipping). */
+function segmentTouches(a: { x: number; y: number }, b: { x: number; y: number }, r: PxRect): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let from = 0;
+  let to = 1;
+  for (const [p, q] of [
+    [-dx, a.x - r.left],
+    [dx, r.left + r.width - a.x],
+    [-dy, a.y - r.top],
+    [dy, r.top + r.height - a.y],
+  ]) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else if (p < 0) from = Math.max(from, q / p);
+    else to = Math.min(to, q / p);
+  }
+  return from <= to;
+}
+
+function polylineTouches(points: { x: number; y: number }[], r: PxRect): boolean {
+  if (points.length === 1) return inside(points[0], r);
+  return points.some((p, i) => i > 0 && segmentTouches(points[i - 1], p, r));
+}
+
+/**
+ * Whether an area dragged over the page (px on the page as shown) touches an
+ * annotation: a stroke of a drawing or line, the outline of a shape without a
+ * fill (dragging inside a big frame doesn't pick the frame), any part of
+ * everything else.
+ */
+export function touches(a: Annotation, area: PxRect, box: PageBox): boolean {
+  const kind = a.kind;
+  const r = rectToPx(a.rect, box);
+  const overlaps = overlap(area, r);
+  switch (kind.kind) {
+    case "markup":
+      return kind.quads.some((q) => overlap(area, rectToPx(q, box)));
+    case "ink":
+      return kind.strokes.some((s) =>
+        polylineTouches(
+          s.map((p) => toPx(p, box)),
+          area,
+        ),
+      );
+    case "line":
+      return polylineTouches([toPx(kind.from, box), toPx(kind.to, box)], area);
+    case "square":
+    case "circle": {
+      if (!overlaps || kind.fill) return overlaps;
+      const corners = [area.left, area.left + area.width].flatMap((x) =>
+        [area.top, area.top + area.height].map((y) => ({ x, y })),
+      );
+      if (kind.kind === "square") return !corners.every((c) => inside(c, r));
+      const rx = Math.max(r.width / 2, 1e-6);
+      const ry = Math.max(r.height / 2, 1e-6);
+      const cx = r.left + rx;
+      const cy = r.top + ry;
+      const distance = (p: { x: number; y: number }) => Math.hypot((p.x - cx) / rx, (p.y - cy) / ry);
+      const nearest = {
+        x: Math.min(Math.max(cx, area.left), area.left + area.width),
+        y: Math.min(Math.max(cy, area.top), area.top + area.height),
+      };
+      // Partly inside the ellipse and partly outside: across its outline.
+      return distance(nearest) <= 1 && corners.some((c) => distance(c) >= 1);
+    }
+    default:
+      return overlaps;
+  }
+}
+
+/** The rectangle around several (null for none). */
+export function unionRect(rects: PageRect[]): PageRect | null {
+  if (rects.length === 0) return null;
+  return {
+    left: Math.min(...rects.map((r) => r.left)),
+    top: Math.min(...rects.map((r) => r.top)),
+    right: Math.max(...rects.map((r) => r.right)),
+    bottom: Math.max(...rects.map((r) => r.bottom)),
+  };
+}
+
 /** Whether an annotation can be moved and resized (text markup stays on its text). */
 export function canMove(a: Annotation): boolean {
   return a.editable && ["ink", "line", "square", "circle", "note", "stamp", "freeText"].includes(a.kind.kind);

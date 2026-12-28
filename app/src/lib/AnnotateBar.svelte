@@ -137,7 +137,9 @@ function inkPath(sig: Extract<Signature, { kind: "ink" }>) {
   return sig.strokes.map((s) => `M${s.map((p) => `${p.x} ${p.y}`).join("L")}`).join(" ");
 }
 let style = $derived(
-  current && !["eraser", "redact", "signature", "text", "edit"].includes(current) ? annotate.style(current) : null,
+  current && !["eraser", "redact", "signature", "text", "edit", "area"].includes(current)
+    ? annotate.style(current)
+    : null,
 );
 let marked = $derived(tab.redactions.length);
 let hasWidth = $derived(current !== null && ["pen", "rectangle", "ellipse", "line", "arrow"].includes(current));
@@ -220,6 +222,10 @@ async function run(action: (t: Tab) => Promise<unknown>) {
     <button class="icon" role="radio" aria-checked={current === null} onclick={() => choose(null)}
       title={i18n.t("annot-select")} aria-label={i18n.t("annot-select")} data-shortcut="Escape">
       <Icon name="pointer" />
+    </button>
+    <button class="icon" role="radio" aria-checked={current === "area"} onclick={() => choose("area")}
+      title={i18n.t("annot-area")} aria-label={i18n.t("annot-area")}>
+      <Icon name="select-area" />
     </button>
     <button class="edit" role="radio" aria-checked={current === "edit"} onclick={() => choose("edit")}
       title={i18n.t("annot-edit")} data-shortcut="E">
@@ -366,6 +372,8 @@ async function run(action: (t: Tab) => Promise<unknown>) {
       {/each}
     </div>
     <p class="hint">{editHint}</p>
+  {:else if current === "area"}
+    <p class="hint">{i18n.t("annot-area-hint")}</p>
   {:else if current === null}
     <p class="hint">{i18n.t("annot-hint")}</p>
   {/if}

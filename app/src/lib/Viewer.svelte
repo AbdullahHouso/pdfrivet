@@ -12,8 +12,9 @@ import {
   markSelectionForRedaction,
   worksOnText,
 } from "./annotate.svelte";
-import { topmostAt } from "./annotGeometry";
+import { canMove, topmostAt, touches } from "./annotGeometry";
 import type { SearchHit } from "./bindings/SearchHit";
+import { addsToSelection } from "./keys";
 import {
   type Anchor,
   anchorAt,
@@ -450,8 +451,27 @@ function startSelection(e: PointerEvent) {
 
   const hit = pointOnPage(e);
   const text = hit && peekPageText(tab.docId, hit.page);
-  tab.selectedAnnotation = null;
   clickStart = { x: e.clientX, y: e.clientY };
+  const adding = addsToSelection(e);
+  const selectsArea = annotate.open && annotate.tool === "area";
+  // Shift or Ctrl + click adds a highlight to the selected annotations (Shift
+  // extends selected text otherwise). The others are clicked on their own layer.
+  if (adding && (selectsArea || tab.selectedAnnotations || e.ctrlKey || e.metaKey)) {
+    const at = annotationAt(e);
+    if (at) {
+      e.preventDefault();
+      scroller.focus({ preventScroll: true });
+      tab.selection = null;
+      tab.toggleAnnotation(at.page, at.id);
+      return;
+    }
+  }
+  if (!adding || !selectsArea) tab.selectedAnnotation = null;
+  if (selectsArea) {
+    areaAdds = adding;
+    if (hit) startArea(e, hit.page);
+    return;
+  }
   // Highlight, underline, strike out or redact where there's no text (pictures,
   // scans): drag out an area instead of selecting text.
   const tool = annotate.open ? annotate.tool : null;
@@ -530,6 +550,8 @@ function startArea(e: PointerEvent, page: number) {
 
 /** An area is being dragged (it may stay on screen a moment after, until the page shows it). */
 let selectingArea = false;
+/** The area adds to the selected annotations (Shift or Ctrl was held when it started). */
+let areaAdds = false;
 
 function endArea(e: PointerEvent) {
   if (!area || area.pointerId !== e.pointerId || !selectingArea) return;
@@ -539,9 +561,27 @@ function endArea(e: PointerEvent) {
   const dragged = area;
   const w = Math.abs(to.x - from.x) * layout.widths[page];
   const h = Math.abs(to.y - from.y) * layout.heights[page];
+  const tool = annotate.tool;
   if (w < 4 || h < 4) {
     area = null;
-    selectAnnotationAt(e);
+    if (tool !== "area" || !areaAdds) selectAnnotationAt(e);
+    return;
+  }
+  if (tool === "area") {
+    area = null;
+    const size = { width: layout.widths[page], height: layout.heights[page] };
+    const shown = {
+      left: Math.min(from.x, to.x) * size.width,
+      top: Math.min(from.y, to.y) * size.height,
+      width: w,
+      height: h,
+    };
+    const found = movableOn(page).filter((x) => touches(x, shown, { ...size, rotation: tab.rotation }));
+    tab.selectAnnotations(
+      page,
+      found.map((x) => x.id),
+      areaAdds,
+    );
     return;
   }
   const a = unrotatePoint(from, tab.rotation);
@@ -552,7 +592,6 @@ function endArea(e: PointerEvent) {
     right: Math.max(a.x, b.x),
     bottom: Math.max(a.y, b.y),
   };
-  const tool = annotate.tool;
   // The dragged area stays until the page shows the mark, so nothing blinks.
   const done = () => {
     if (area === dragged) area = null;
@@ -569,15 +608,34 @@ function endArea(e: PointerEvent) {
 
 let clickStart = { x: 0, y: 0 };
 
+/** The annotations of a page that an area or Ctrl+A selects (text markup stays with its text). */
+function movableOn(page: number) {
+  return (tab.annotations.get(page) ?? []).filter(canMove);
+}
+
+/** Selects every movable annotation of the current page (Ctrl+A with the Select area tool). */
+export function selectAllAnnotations() {
+  tab.selection = null;
+  tab.selectAnnotations(
+    tab.page,
+    movableOn(tab.page).map((a) => a.id),
+  );
+}
+
 /** Selects the annotation under the pointer, if any (drawings and shapes select themselves). */
 function selectAnnotationAt(e: MouseEvent) {
+  const found = annotationAt(e);
+  if (found) tab.selectedAnnotation = found;
+}
+
+function annotationAt(e: MouseEvent): { page: number; id: string } | null {
   const box = content.getBoundingClientRect();
   const hit = pageAtPoint(layout, mounted, e.clientX - box.left, e.clientY - box.top, offsetX);
-  if (!hit || hit.point.x < 0 || hit.point.x > 1 || hit.point.y < 0 || hit.point.y > 1) return;
+  if (!hit || hit.point.x < 0 || hit.point.x > 1 || hit.point.y < 0 || hit.point.y > 1) return null;
   const list = tab.annotations.get(hit.page) ?? [];
   const page = { width: layout.widths[hit.page], height: layout.heights[hit.page], rotation: tab.rotation };
   const found = topmostAt(list, hit.point.x * page.width, hit.point.y * page.height, page);
-  if (found) tab.selectedAnnotation = { page: hit.page, id: found.id };
+  return found && { page: hit.page, id: found.id };
 }
 
 /** Shows the text cursor over text in Select mode. */
@@ -587,13 +645,18 @@ function updateCursor(e: PointerEvent) {
     areaCursor = false;
     return;
   }
+  if (annotate.open && annotate.tool === "area") {
+    overText = false;
+    areaCursor = true;
+    return;
+  }
   const hit = pointOnPage(e);
   const text = hit && peekPageText(tab.docId, hit.page);
   overText = !!hit && !!text && isOverText(text, hit.point.x, hit.point.y);
   areaCursor = !overText && !!hit && worksOnText(annotate.open ? annotate.tool : null);
 }
 
-/** The pointer is where a markup or redact tool would drag out an area. */
+/** The pointer is where a markup, redact or Select area tool would drag out an area. */
 let areaCursor = $state(false);
 
 function onPointerDown(e: PointerEvent) {
