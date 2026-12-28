@@ -7,7 +7,12 @@ all-features = false
 [advisories]
 # Security advisories from the RustSec database are errors.
 version = 2
-ignore = []
+ignore = [
+    # zbus (Linux only): another program on the computer can cut the app off from D-Bus; no data is
+    # exposed. Fixed in zbus 6.9, but tauri-plugin-opener 2.7 and tauri-plugin-single-instance 2.5
+    # need zbus 5. Remove this once both allow a fixed version.
+    { id = "RUSTSEC-2026-0724", reason = "no fixed zbus 5; waiting for the Tauri plugins" },
+]
 
 [licenses]
 version = 2
