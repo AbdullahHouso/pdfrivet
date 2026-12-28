@@ -13,6 +13,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - If the longer text doesn't fit above what's below it, you can shrink it or keep its size. Digitally signed documents get a warning first, as any change breaks the signature.
 - Not yet: moving what's below a paragraph out of its way, scanned pages, and password-protected files.
 
+### Folders
+- The start page has your folders: add the ones you keep PDFs in (Add folder…, or drop them on the window) and they're there every time you open PDFRivet, with their subfolders and how many PDFs each has. Folders without any PDF are left out, and a search box finds files by name in all of them, whatever the Arabic diacritics or letter variants (أ, ا).
+- Move a PDF to another folder by dragging it there, or right-click → Move to folder…; F2 renames it. Undo takes it back, no file is ever replaced, and files that are open are left alone. Removing a folder from the list changes nothing on your disk.
+- The list shows at once and is brought up to date in the background. Files are listed without being opened, so those kept online (OneDrive) aren't downloaded.
+
 ### Annotate
 - Select several drawings, notes, text boxes, shapes and signatures at once, then move, recolour or delete them together; one Ctrl+Z undoes it. Drag over them with the new Select an area tool (next to the arrow; Ctrl+A there selects everything on the page), or Shift+click or Ctrl+click them one by one. Highlights can be added with a click, and stay on their text when the others move.
 

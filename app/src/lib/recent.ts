@@ -50,6 +50,19 @@ export function removeRecent(list: RecentFile[], path: string): RecentFile[] {
   return list.filter((r) => !samePath(r.path, path));
 }
 
+/** A file was renamed or moved: its entry follows it (a title that was its file name too). */
+export function movedRecent(list: RecentFile[], from: string, to: string): RecentFile[] {
+  const name = (path: string) => (path.split(/[\\/]/).at(-1) ?? path).replace(/\.pdf$/i, "");
+  return list
+    .filter((r) => !samePath(r.path, to) || samePath(from, to))
+    .map((r) => {
+      if (!samePath(r.path, from)) return r;
+      const title =
+        r.title.replace(/\.pdf$/i, "") === name(from) ? r.title.replace(name(from), () => name(to)) : r.title;
+      return { ...r, path: to, title };
+    });
+}
+
 export function findRecent(list: RecentFile[], path: string): RecentFile | undefined {
   return list.find((r) => samePath(r.path, path));
 }

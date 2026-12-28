@@ -7,6 +7,7 @@
 //!   queued and announced to the UI with the `open-files` event.
 
 mod default_app;
+mod folders;
 mod html_pdf;
 #[cfg(windows)]
 mod taskbar_tabs;
@@ -738,6 +739,7 @@ pub fn run() {
             let files = files_from_args(args.into_iter().skip(1), Path::new(&cwd));
             open_files(app, files);
         }))
+        .manage(folders::Scans::default())
         .plugin(tauri_plugin_dialog::init())
         // Opens web links from PDFs in the default browser (http, https and mailto only).
         .plugin(tauri_plugin_opener::init())
@@ -838,6 +840,11 @@ pub fn run() {
                     set_taskbar_tabs,
                     capture_taskbar_tab,
                     files_exist,
+                    folders::scan_folder,
+                    folders::stop_scan,
+                    folders::are_folders,
+                    folders::rename_pdf,
+                    folders::move_pdf,
                     is_default_pdf_app,
                     make_default_pdf_app,
                     tools::new_document,

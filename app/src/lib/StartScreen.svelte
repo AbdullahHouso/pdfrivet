@@ -1,10 +1,11 @@
 <script lang="ts">
 import logoUrl from "../../../assets/brand/rivet-icon.svg";
+import FoldersPane from "./FoldersPane.svelte";
 import Icon from "./Icon.svelte";
 import { i18n } from "./i18n.svelte";
 import { fade } from "./motion";
-import { filesExist } from "./pdf";
-import { settings } from "./settings.svelte";
+import { filesExist, type RivetError } from "./pdf";
+import { type StartView, settings } from "./settings.svelte";
 import { TOOLS, type ToolId } from "./tools/tools";
 
 interface Props {
@@ -12,8 +13,18 @@ interface Props {
   onopenpath: (path: string) => void;
   /** A tool card was chosen (tools that need a file ask for one first). */
   ontool: (tool: ToolId) => void;
+  /** Opens a file from the added folders. */
+  onopenfile: (path: string) => void;
+  onerror: (e: RivetError) => void;
+  /** Something was done that can be taken back. */
+  ondone: (text: string, undo: () => void) => void;
 }
-let { onopen, onopenpath, ontool }: Props = $props();
+let { onopen, onopenpath, ontool, onopenfile, onerror, ondone }: Props = $props();
+
+const VIEWS: { value: StartView; label: string }[] = [
+  { value: "recent", label: "recent-files" },
+  { value: "folders", label: "folders" },
+];
 
 // Which recent files still exist (checked each time the start screen shows).
 let missing = $state<Set<string>>(new Set());
@@ -46,11 +57,21 @@ function when(ms: number): string {
     <p class="hint">{i18n.t("drop-hint")}</p>
   </div>
 
-  <!-- Recent files first (the start side), tools beside them; stacked when narrow. -->
-  <div class={["columns", { both: settings.recent.length > 0 }]}>
-    {#if settings.recent.length > 0}
-      <section class="recent" aria-labelledby="recent-heading">
-        <h2 id="recent-heading">{i18n.t("recent-files")}</h2>
+  <!-- Files first (the start side), tools beside them; stacked when narrow. -->
+  <div class="columns">
+    <section class="files" aria-label={i18n.t(settings.startView === "folders" ? "folders" : "recent-files")}>
+      <div class="views" role="radiogroup" aria-label={i18n.t("start-view")}>
+        {#each VIEWS as v (v.value)}
+          <button role="radio" aria-checked={settings.startView === v.value} onclick={() => (settings.startView = v.value)}>
+            {i18n.t(v.label)}
+          </button>
+        {/each}
+      </div>
+      {#if settings.startView === "folders"}
+        <FoldersPane {onopenfile} {onerror} {ondone} />
+      {:else if settings.recent.length === 0}
+        <p class="none">{i18n.t("no-recent-files")}</p>
+      {:else}
         <ul>
           {#each settings.recent as file (file.path)}
             {const gone = $derived(missing.has(file.path))}
@@ -70,8 +91,8 @@ function when(ms: number): string {
             </li>
           {/each}
         </ul>
-      </section>
-    {/if}
+      {/if}
+    </section>
     <section class="tools" aria-labelledby="tools-heading">
       <h2 id="tools-heading">{i18n.t("tools")}</h2>
       <ul>
@@ -129,15 +150,12 @@ function when(ms: number): string {
     color: var(--muted);
   }
   .columns {
-    width: min(640px, 100%);
+    width: min(1040px, 100%);
     display: grid;
     gap: 40px;
   }
-  .columns.both {
-    width: min(1040px, 100%);
-  }
   @container (min-width: 820px) {
-    .columns.both {
+    .columns {
       grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
       gap: 24px;
       align-items: start;
@@ -145,6 +163,34 @@ function when(ms: number): string {
   }
   section {
     min-width: 0;
+  }
+  .views {
+    display: flex;
+    gap: 4px;
+    margin-block-end: 8px;
+  }
+  .views button {
+    padding-block: 4px;
+    padding-inline: 12px;
+    border-color: transparent;
+    background: none;
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .views button[aria-checked="true"] {
+    background: var(--hover);
+    border-color: var(--border);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .none {
+    margin: 0;
+    padding: 28px 20px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    text-align: center;
+    color: var(--muted);
   }
   .tools ul {
     padding: 0;

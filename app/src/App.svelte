@@ -26,6 +26,7 @@ import DefaultAppCard from "./lib/DefaultAppCard.svelte";
 import { defaultApp } from "./lib/defaultApp.svelte";
 import { hasOtherWindows, moveToNewWindow, openInNewWindow, tabsWindowLabel, windowRequest } from "./lib/docWindows";
 import FindBar from "./lib/FindBar.svelte";
+import { folders } from "./lib/folders.svelte";
 import Icon from "./lib/Icon.svelte";
 import { i18n } from "./lib/i18n.svelte";
 import { isTyping, modalOpen, shortcutKey } from "./lib/keys";
@@ -55,6 +56,7 @@ import { setPaneCount } from "./lib/pageCanvasCache";
 import { arrange, flatten } from "./lib/pageEdits";
 import { pageList } from "./lib/pageRange";
 import {
+  areFolders,
   captureTaskbarTab,
   closeDocument,
   documentInfo,
@@ -595,11 +597,11 @@ async function openPending() {
   await openFiles(await takePendingFiles());
 }
 
-/** A tool finished: says so, with Open and Show in folder for the file it wrote. */
-let finished = $state<{ text: string; path?: string } | null>(null);
+/** Something finished: says so, with Open and Show in folder for the file it wrote, or Undo. */
+let finished = $state<{ text: string; path?: string; undo?: () => void } | null>(null);
 let finishedTimer: ReturnType<typeof setTimeout> | undefined;
-function showFinished(text: string, path?: string) {
-  finished = { text, path };
+function showFinished(text: string, path?: string, undo?: () => void) {
+  finished = { text, path, undo };
   clearTimeout(finishedTimer);
   finishedTimer = setTimeout(() => (finished = null), 10_000);
 }
@@ -982,6 +984,14 @@ onMount(() => {
           return;
         }
         await openFiles(p.paths.filter((x) => x.toLowerCase().endsWith(".pdf")));
+        // Folders are added to the start page.
+        const isFolder = await areFolders(p.paths).catch(() => []);
+        const dropped = p.paths.filter((_, i) => isFolder[i]);
+        if (dropped.length > 0) {
+          folders.add(dropped);
+          settings.startView = "folders";
+          if (dropped.length === p.paths.length) tabs.showHome();
+        }
       }
     }),
   ];
@@ -1071,6 +1081,13 @@ onMount(() => {
       {const path = $derived(finished.path)}
       <button onclick={() => openFiles([path])}>{i18n.t("open-file-short")}</button>
       <button onclick={() => revealItemInDir(path).catch(() => {})}>{i18n.t("show-in-folder")}</button>
+    {/if}
+    {#if finished.undo}
+      <button onclick={() => {
+        const undo = finished?.undo;
+        finished = null;
+        undo?.();
+      }}>{i18n.t("undo")}</button>
     {/if}
     <button class="icon" onclick={() => (finished = null)} aria-label={i18n.t("dismiss")} title={i18n.t("dismiss")}>
       <Icon name="close" />
@@ -1218,7 +1235,14 @@ onMount(() => {
       {/if}
     {/if}
   {:else}
-    <StartScreen onopen={pickFiles} onopenpath={openRecent} ontool={startTool} />
+    <StartScreen
+      onopen={pickFiles}
+      onopenpath={openRecent}
+      ontool={startTool}
+      onopenfile={(path) => openFiles([path])}
+      onerror={(e) => (error = e)}
+      ondone={(text, undo) => showFinished(text, undefined, undo)}
+    />
   {/if}
 
   {#if dragging}

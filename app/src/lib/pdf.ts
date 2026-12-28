@@ -29,6 +29,7 @@ import type { SearchQuery } from "./bindings/SearchQuery";
 import type { TextBoxSize } from "./bindings/TextBoxSize";
 import type { TextRange } from "./bindings/TextRange";
 import type { TextStyle } from "./bindings/TextStyle";
+import type { FolderTree } from "./folderTree";
 import type { Degrees } from "./layout";
 
 export interface OpenedDocument {
@@ -208,6 +209,35 @@ export function closeDocument(docId: number): Promise<void> {
 /** PDFs the OS asked PDFRivet to open ("Open with", a second launch). Returns them only once. */
 export function takePendingFiles(): Promise<string[]> {
   return invoke("take_pending_files");
+}
+
+/** What is in a folder (`tree` is null when it can't be read now). */
+export interface FolderScan {
+  tree: FolderTree | null;
+  truncated: boolean;
+}
+
+/** Lists the PDFs in a folder and its subfolders, by name (`id`: to stop it). */
+export function scanFolder(path: string, id: string): Promise<FolderScan> {
+  return invoke("scan_folder", { path, id });
+}
+
+export function stopScan(id: string): Promise<void> {
+  return invoke("stop_scan", { id });
+}
+
+export function areFolders(paths: string[]): Promise<boolean[]> {
+  return invoke("are_folders", { paths });
+}
+
+/** Renames a PDF file (".pdf" is added if it's missing); resolves to its new path. Never replaces a file. */
+export function renamePdf(path: string, name: string): Promise<string> {
+  return invoke("rename_pdf", { path, name });
+}
+
+/** Moves a PDF file into a folder; resolves to its new path. Never replaces a file. */
+export function movePdf(path: string, folder: string): Promise<string> {
+  return invoke("move_pdf", { path, folder });
 }
 
 export function filesExist(paths: string[]): Promise<boolean[]> {

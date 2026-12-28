@@ -168,3 +168,31 @@ fn keeps_the_colours_of_opaque_pictures() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn knows_which_files_open_documents_use() {
+    let _serial = serial();
+    let dir = temp_dir("open-paths");
+    let jpeg = picture(&dir, "photo.jpg", 40, 30, image::ImageFormat::Jpeg);
+    let engine = Engine::start(&pdfium_dir()).unwrap();
+    let (doc, _) = engine.new_document().unwrap();
+    let layout = ImageLayout {
+        paper: PagePaper::Image,
+        margin: 0.0,
+    };
+    engine.add_image_page(doc, jpeg, layout).unwrap();
+    let first = dir.join("first.pdf");
+    engine.save(doc, &first).unwrap();
+    engine.close(doc);
+    assert!(engine.open_paths().unwrap().is_empty());
+
+    let (doc, _) = engine.open(&first, None).unwrap();
+    assert_eq!(engine.open_paths().unwrap(), [first]);
+    // After "Save as" the document belongs to the new file (small ones are in memory).
+    let second = dir.join("second.pdf");
+    engine.save(doc, &second).unwrap();
+    assert_eq!(engine.open_paths().unwrap(), [second]);
+    engine.close(doc);
+    assert!(engine.open_paths().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

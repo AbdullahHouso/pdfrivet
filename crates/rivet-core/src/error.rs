@@ -59,6 +59,14 @@ pub enum ErrorCode {
     HtmlTimeout,
     /// Printing a web page to PDF failed.
     HtmlFailed,
+    /// There is already a file with that name.
+    FileExists,
+    /// The file is open, here or in another program, so it can't be moved or renamed.
+    FileInUse,
+    /// The name isn't allowed for a file.
+    InvalidFileName,
+    /// Moving or renaming a file failed (no permission, folder gone, disk full…).
+    MoveFailed,
     EngineStopped,
     /// A render was skipped because the page is no longer near the screen.
     Cancelled,

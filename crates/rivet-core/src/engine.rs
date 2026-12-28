@@ -390,6 +390,19 @@ impl Engine {
         let _ = self.tx.send(Request::Close(doc));
     }
 
+    /// The files open documents are read from or saved to, which must stay where they are.
+    pub fn open_paths(&self) -> Result<Vec<PathBuf>> {
+        self.task(|w| {
+            let mut paths: Vec<PathBuf> = w.saved_to.values().cloned().collect();
+            for (id, doc) in &w.docs {
+                if doc.reads_file() || !w.saved_to.contains_key(id) {
+                    paths.push(doc.path.clone());
+                }
+            }
+            Ok(paths)
+        })
+    }
+
     /// A new, empty document in memory (for merging, splitting, images to PDF…).
     pub fn new_document(&self) -> Result<(DocId, DocInfo)> {
         self.task(|w| {
@@ -677,6 +690,8 @@ fn next_render(renders: &[RenderRequest]) -> Option<usize> {
 struct Worker {
     pdf: Pdf,
     docs: HashMap<DocId, Document>,
+    /// Where documents were last saved ("Save as" may have given them another path).
+    saved_to: HashMap<DocId, PathBuf>,
     visible: HashMap<DocId, (u32, u32)>,
     cache: RenderCache,
     next_id: DocId,
@@ -727,6 +742,7 @@ impl Worker {
         Self {
             pdf,
             docs: HashMap::new(),
+            saved_to: HashMap::new(),
             visible: HashMap::new(),
             cache: RenderCache::new(CACHE_BUDGET_BYTES),
             next_id: 1,
@@ -922,7 +938,9 @@ impl Worker {
             }
             Request::Save(id, path, reply) => {
                 let result = match self.docs.get_mut(&id) {
-                    Some(doc) => doc.save(&path),
+                    Some(doc) => doc.save(&path).map(|()| {
+                        self.saved_to.insert(id, path);
+                    }),
                     None => Err(Error::new(
                         ErrorCode::DocumentNotOpen,
                         format!("document {id}"),
@@ -954,6 +972,7 @@ impl Worker {
             }
             Request::Close(id) => {
                 self.docs.remove(&id);
+                self.saved_to.remove(&id);
                 self.visible.remove(&id);
                 self.cache.remove_doc(id);
                 self.snapshots.forget_doc(id);

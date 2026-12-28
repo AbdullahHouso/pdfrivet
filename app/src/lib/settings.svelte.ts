@@ -4,7 +4,16 @@
 import { load, type Store } from "@tauri-apps/plugin-store";
 import type { Color } from "./bindings/Color";
 import type { TextStyle } from "./bindings/TextStyle";
-import { type FileView, findRecent, type RecentFile, removeRecent, touchRecent, updateView } from "./recent";
+import { partsWithin } from "./folderTree";
+import {
+  type FileView,
+  findRecent,
+  movedRecent,
+  type RecentFile,
+  removeRecent,
+  touchRecent,
+  updateView,
+} from "./recent";
 import { matchBackground } from "./reveal";
 import type { PageLayout } from "./tabs.svelte";
 import { defaultTextStyle } from "./textBox";
@@ -52,9 +61,17 @@ export interface PrintPrefs {
   grayscale?: boolean;
 }
 
+/** What the start page lists. */
+export type StartView = "recent" | "folders";
+
 let store: Store | null = null;
 let theme = $state<Theme>("system");
 let recent = $state<RecentFile[]>([]);
+// The start page: recent files or folders (not chosen yet: null), the added
+// folders, and which folders are open in their trees.
+let startView = $state<StartView | null>(null);
+let folders = $state.raw<string[]>([]);
+let openFolders = $state.raw<string[]>([]);
 // How documents open the first time (Settings → Appearance and Reading).
 // Files opened before reopen the way you last viewed them.
 let defaultZoom = $state<DefaultZoom>("fit-width");
@@ -115,6 +132,15 @@ function apply(key: string, value: unknown) {
       break;
     case "recent":
       recent = value as RecentFile[];
+      break;
+    case "startView":
+      startView = value as StartView;
+      break;
+    case "folders":
+      folders = value as string[];
+      break;
+    case "openFolders":
+      openFolders = value as string[];
       break;
     case "pageTone":
       pageTone = value as PageTone;
@@ -193,6 +219,9 @@ export const settings = {
       store = await load("settings.json", { autoSave: 500, defaults: {} });
       theme = (await store.get<Theme>("theme")) ?? "system";
       recent = (await store.get<RecentFile[]>("recent")) ?? [];
+      startView = (await store.get<StartView>("startView")) ?? null;
+      folders = (await store.get<string[]>("folders")) ?? [];
+      openFolders = (await store.get<string[]>("openFolders")) ?? [];
       defaultZoom = (await store.get<DefaultZoom>("defaultZoom")) ?? "fit-width";
       pageLayout = (await store.get<PageLayout>("pageLayout")) ?? "single";
       continuous = (await store.get<boolean>("continuous")) ?? true;
@@ -414,6 +443,36 @@ export const settings = {
     save("textStyle", textStyle);
   },
 
+  /** What the start page lists: as last chosen, else recent files once there are any (until then, how to add folders). */
+  get startView(): StartView {
+    return startView ?? (recent.length > 0 ? "recent" : "folders");
+  },
+  set startView(value: StartView) {
+    startView = value;
+    save("startView", value);
+  },
+  /** Folders added to the start page (their paths). */
+  get folders() {
+    return folders;
+  },
+  set folders(value: string[]) {
+    folders = value;
+    save("folders", value);
+  },
+  isFolderOpen(path: string) {
+    return openFolders.includes(path);
+  },
+  setFolderOpen(path: string, open: boolean) {
+    if (openFolders.includes(path) === open) return;
+    openFolders = open ? [...openFolders, path] : openFolders.filter((p) => p !== path);
+    save("openFolders", openFolders);
+  },
+  /** Forgets which folders are open in one that was removed. */
+  closeFoldersIn(path: string) {
+    openFolders = openFolders.filter((p) => partsWithin(path, p) === null);
+    save("openFolders", openFolders);
+  },
+
   get recent() {
     return recent;
   },
@@ -426,6 +485,10 @@ export const settings = {
   },
   updateView(path: string, view: FileView) {
     recent = updateView(recent, path, view);
+    save("recent", recent);
+  },
+  movedRecent(from: string, to: string) {
+    recent = movedRecent(recent, from, to);
     save("recent", recent);
   },
   clearRecent() {

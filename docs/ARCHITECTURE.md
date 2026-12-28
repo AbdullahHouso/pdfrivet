@@ -79,6 +79,12 @@ Query parameters: `scale`, `rot` (0/90/180/270, view only) and `thumb=1` for thu
 - `tauri-plugin-single-instance`: launching PDFRivet again (e.g. double-clicking a PDF) sends the
   file to the running window. Files are queued in Rust and the UI is told with an
   `open-files` event (`take_pending_files`). macOS delivers files via `RunEvent::Opened`.
+- **Folders on the start page:** `src-tauri/src/folders.rs` lists the PDFs under an added folder
+  (names only; up to 20,000 files; links to folders aren't followed) and renames or moves a PDF.
+  Moving never replaces a file and is refused for files the engine still uses (`Engine::open_paths`:
+  what documents were opened from or last saved to, in any window). `folders.svelte.ts` keeps the
+  lists, with a cache in `folders.json` shown until the scan is done; `folderTree.ts` is the pure
+  part (paths, sorting, search, rows) and `FoldersPane.svelte` shows it as one flat list of rows.
 - Settings and recent files are stored with `tauri-plugin-store` (`settings.svelte.ts`) and
   edited in `SettingsDialog.svelte`. Every change is saved at once; other windows follow through
   the store's change events (the language, kept in `localStorage`, through `storage` events).

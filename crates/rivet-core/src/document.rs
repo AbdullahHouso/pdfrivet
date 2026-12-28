@@ -808,6 +808,11 @@ impl Document {
         })
     }
 
+    /// Whether the file is still read from while the document is open (big files).
+    pub(crate) fn reads_file(&self) -> bool {
+        matches!(self.source, Source::File)
+    }
+
     /// Saves the document (including filled-in forms) to `path`.
     ///
     /// The new file is written next to the target first and then moved into
