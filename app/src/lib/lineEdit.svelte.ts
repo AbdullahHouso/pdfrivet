@@ -1,4 +1,4 @@
-// Editing a line of text that is already on a page (the Edit text tool). The
+// Editing a line or paragraph that is already on a page (the Edit text tool). The
 // engine changes the file (rivet-core `textedit`); this holds the line being
 // edited, asks the engine beforehand what would happen, and what the user has
 // to know first: another font would be used, or the line has no room.
@@ -7,16 +7,22 @@ import type { EditableLine } from "./bindings/EditableLine";
 import type { LineChange } from "./bindings/LineChange";
 import type { LineOutcome } from "./bindings/LineOutcome";
 import type { TextFont } from "./bindings/TextFont";
+import { type EditTarget, editTargets } from "./lineBox";
 import { changeLine, checkLine, editableLines, type RivetError, refreshFonts, toRivetError } from "./pdf";
+import { settings } from "./settings.svelte";
 import type { Tab } from "./tabs.svelte";
 
 export interface LineEdit {
   tab: Tab;
   page: number;
-  /** The line's number on its page, and as it is in the file. */
+  /** The line's number on its page, and as it is in the file; for a paragraph, all of it as one line. */
   index: number;
   line: EditableLine;
+  /** The paragraph's lines, when it's one. */
+  lines: EditableLine[] | null;
   text: string;
+  /** Where in the text typing starts. */
+  caret: number;
   /** The font chosen for new words (null: the engine picks). */
   font: TextFont | null;
   /** Make the line smaller if it doesn't fit. */
@@ -108,19 +114,40 @@ export function findLine(lines: EditableLine[], line: EditableLine): number {
   return best;
 }
 
-/** Starts editing a line of a page (as listed in `tab.editable`), ending the one being edited. */
-export async function openLine(tab: Tab, page: number, line: EditableLine, onerror: (e: RivetError) => void) {
-  let index = tab.editable.get(page)?.lines.indexOf(line) ?? -1;
+/** What can be edited on a page, by paragraph or by line as the user chose. */
+export function targetsOn(tab: Tab, page: number): EditTarget[] {
+  const read = tab.editable.get(page);
+  return read ? editTargets(read, settings.editBy) : [];
+}
+
+/**
+ * Starts editing a line or paragraph (one of `targetsOn`), ending the one being
+ * edited. Typing starts at letter `caret` of its text.
+ */
+export async function openLine(
+  tab: Tab,
+  page: number,
+  target: EditTarget | undefined,
+  onerror: (e: RivetError) => void,
+  caret = target?.line.text.length ?? 0,
+) {
   const signed = tab.editable.get(page)?.isSigned ?? false;
   if (edit) {
     if (!(await finishLine())) return;
     // The lines may be others now.
-    const now = await editableLines(tab.docId, page);
-    index = findLine(now.lines, line);
-    tab.editable.set(page, now);
-    if (index >= 0) line = now.lines[index];
+    tab.editable.set(page, await editableLines(tab.docId, page));
+    const now = targetsOn(tab, page);
+    if (target)
+      target =
+        now[
+          findLine(
+            now.map((t) => t.line),
+            target.line,
+          )
+        ];
   }
-  if (index < 0 || edit) return;
+  if (!target || edit) return;
+  const { index, line, lines } = target;
   const known = answersFor(tab);
   if (signed && !known.signed) {
     if (signedQuestion) return;
@@ -142,7 +169,9 @@ export async function openLine(tab: Tab, page: number, line: EditableLine, onerr
     page,
     index,
     line,
+    lines,
     text: line.text,
+    caret,
     font: known.fonts.get(raw) ?? null,
     shrink: false,
     overflow: false,
@@ -154,7 +183,7 @@ export async function openLine(tab: Tab, page: number, line: EditableLine, onerr
 }
 
 function changeOf(e: LineEdit): LineChange {
-  return { line: e.index, was: e.line.text, text: e.text, font: e.font, shrink: e.shrink };
+  return { line: e.index, was: e.line.text, paragraph: e.lines !== null, text: e.text, font: e.font, shrink: e.shrink };
 }
 
 /** Asks the engine what saving would do, unless that's known. */

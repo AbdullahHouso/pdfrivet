@@ -29,6 +29,8 @@ export type DocumentWindows = "tabs" | "windows";
 export type DefaultZoom = "fit-width" | "fit-page" | `${number}`;
 /** Mouse mode: click links and fields, or drag the page around. */
 export type Tool = "select" | "hand";
+/** What the Edit text tool opens: whole paragraphs, or one line at a time. */
+export type EditBy = "paragraph" | "line";
 
 /** How an annotation tool draws (Annotate toolbar); remembered per tool. */
 export interface ToolStyle {
@@ -59,6 +61,7 @@ let defaultZoom = $state<DefaultZoom>("fit-width");
 let pageLayout = $state<PageLayout>("single");
 let continuous = $state(true);
 let tool = $state<Tool>("select");
+let editBy = $state<EditBy>("paragraph");
 let printPrefs = $state<PrintPrefs>({});
 let pageTone = $state<PageTone>("original");
 let documentWindows = $state<DocumentWindows>("tabs");
@@ -134,6 +137,9 @@ function apply(key: string, value: unknown) {
     case "tool":
       tool = value as Tool;
       break;
+    case "editBy":
+      editBy = value as EditBy;
+      break;
     case "print":
       printPrefs = value as PrintPrefs;
       break;
@@ -191,6 +197,7 @@ export const settings = {
       pageLayout = (await store.get<PageLayout>("pageLayout")) ?? "single";
       continuous = (await store.get<boolean>("continuous")) ?? true;
       tool = (await store.get<Tool>("tool")) ?? "select";
+      editBy = (await store.get<EditBy>("editBy")) ?? "paragraph";
       printPrefs = (await store.get<PrintPrefs>("print")) ?? {};
       pageTone = (await store.get<PageTone>("pageTone")) ?? "original";
       documentWindows = (await store.get<DocumentWindows>("documentWindows")) ?? "tabs";
@@ -257,6 +264,13 @@ export const settings = {
   set defaultZoom(value: DefaultZoom) {
     defaultZoom = value;
     save("defaultZoom", value);
+  },
+  get editBy() {
+    return editBy;
+  },
+  set editBy(value: EditBy) {
+    editBy = value;
+    save("editBy", value);
   },
   get pageLayout() {
     return pageLayout;

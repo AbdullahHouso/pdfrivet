@@ -1,6 +1,6 @@
 <script lang="ts">
-// The Edit text tool on one page: every line that can be changed is outlined;
-// a click on one opens it for typing, in its place.
+// The Edit text tool on one page: every paragraph or line that can be changed
+// is outlined; a click on one opens it for typing, in its place.
 import { untrack } from "svelte";
 import { toHex } from "./annotate.svelte";
 import type { PageBox } from "./annotGeometry";
@@ -8,7 +8,17 @@ import type { PageRect } from "./bindings/PageRect";
 import FontPicker from "./FontPicker.svelte";
 import { i18n } from "./i18n.svelte";
 import type { Degrees } from "./layout";
-import { fitText, lineAnchor, lineBounds, lineBox, lineColor, lineFamily } from "./lineBox";
+import {
+  type EditTarget,
+  fitText,
+  letterAt,
+  lineAnchor,
+  lineBounds,
+  lineBox,
+  lineColor,
+  lineFamily,
+  paragraphSet,
+} from "./lineBox";
 import {
   acceptFont,
   answerTooLong,
@@ -17,6 +27,7 @@ import {
   confirmLine,
   lineEditing,
   openLine,
+  targetsOn,
   typeLine,
 } from "./lineEdit.svelte";
 import { out, rise } from "./motion";
@@ -65,6 +76,7 @@ $effect(() => () => untrack(() => tab.editable.delete(index)));
 let page = $derived(tab.editable.get(index));
 let edit = $derived(lineEditing.edit?.tab === tab && lineEditing.edit.page === index ? lineEditing.edit : null);
 let line = $derived(edit?.line ?? null);
+let targets = $derived(page && !page.isProtected ? targetsOn(tab, index) : []);
 let notice = $derived(edit && !edit.saving ? lineEditing.notice : null);
 
 // --- The editor ----------------------------------------------------------
@@ -101,16 +113,62 @@ let look = $derived.by(() => {
   const size = natural * zoom;
   // The browser centres letters in the height they get; the page has them on the baseline.
   let drop = 0;
+  const font = (px: number) => `${line.font.italic ? "italic " : ""}${line.font.bold ? 700 : 400} ${px}px ${family}`;
   if (ruler) {
-    ruler.font = `${line.font.italic ? "italic " : ""}${line.font.bold ? 700 : 400} ${size}px ${family}`;
+    ruler.font = font(size);
     const m = ruler.measureText(line.text);
     drop = line.baseline * at.height - (at.height + m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2;
   }
-  return { at, family, natural, size, wordSpacing, drop, anchor: lineAnchor(line), color: toHex(lineColor(line)) };
+  const color = toHex(lineColor(line));
+  return { at, family, natural, size, wordSpacing, drop, anchor: lineAnchor(line), color, font };
 });
-function focus(el: HTMLInputElement) {
+
+/** A paragraph wraps where its lines did, as nearly as another font can. */
+let set = $derived.by(() => {
+  if (!edit?.lines || !look || !ruler) return null;
+  void fontsReady;
+  const { step, indent, inset, baseline, widths } = paragraphSet(edit, box);
+  // As big as lets every line keep its words.
+  ruler.font = look.font(look.natural);
+  const fits = edit.lines.map((l, i) => widths[i] / (ruler.measureText(l.text).width || 1));
+  const size = look.natural * Math.min(1.4, Math.max(0.7, Math.min(...fits))) * 0.995;
+  ruler.font = look.font(size);
+  const m = ruler.measureText(edit.lines[0].text);
+  const top = baseline - (step + m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2;
+  return { step, indent, inset, size, top };
+});
+/** How high the paragraph being typed is (a hidden copy measures it). */
+let typedHeight = $state(0);
+
+/** The letter of a target that was clicked. */
+function caretAt(target: EditTarget, e: MouseEvent): number {
+  const { text } = target.line;
+  // (Not a click: opened with the keyboard.)
+  if (!e.detail || !ruler) return text.length;
+  const page = layer.getBoundingClientRect();
+  const [x, y] = [e.clientX - page.left, e.clientY - page.top];
+  let before = 0;
+  let best = { away: Infinity, caret: text.length };
+  for (const l of target.lines ?? [target.line]) {
+    const at = lineBox(l, box);
+    const turn = (at.angle * Math.PI) / 180;
+    const [dx, dy] = [x - at.left, y - at.top];
+    const along = (dx * Math.cos(turn) + dy * Math.sin(turn)) / (at.width || 1);
+    const away = Math.abs(dy * Math.cos(turn) - dx * Math.sin(turn) - at.height / 2);
+    if (away < best.away) {
+      const part = Math.min(1, Math.max(0, l.rtl ? 1 - along : along));
+      ruler.font = `${l.font.bold ? 700 : 400} 20px ${lineFamily(l)}`;
+      best = { away, caret: before + letterAt(l.text, part, (t) => ruler.measureText(t).width) };
+    }
+    before += l.text.length + 1;
+  }
+  return best.caret;
+}
+
+function focus(el: HTMLInputElement | HTMLTextAreaElement) {
   el.focus({ preventScroll: true });
-  el.setSelectionRange(el.value.length, el.value.length);
+  const caret = untrack(() => edit?.caret ?? el.value.length);
+  el.setSelectionRange(caret, caret);
   return () => {
     // Keys go back to the pages.
     if (document.activeElement === el) layer.closest<HTMLElement>("[role=document]")?.focus({ preventScroll: true });
@@ -121,7 +179,8 @@ function onKey(e: KeyboardEvent) {
   // Shortcuts with Ctrl still work; other keys are for the text, not the pages.
   if (!e.ctrlKey && !e.metaKey) e.stopPropagation();
   if (e.isComposing) return;
-  if (e.key === "Enter") {
+  // (With Shift, a paragraph gets a new line.)
+  if (e.key === "Enter" && !(e.shiftKey && set)) {
     e.preventDefault();
     e.stopPropagation();
     confirmLine().catch(fail);
@@ -140,8 +199,9 @@ let notePlace = $derived.by(() => {
   const r = lineBounds(line, box);
   const start = i18n.dir === "rtl" ? r.right - noteWidth : r.left;
   // (Clear of the text being typed, which may be longer.)
-  const typed = lineBounds(line, box, typedWidth);
-  const below = typed.bottom + 10;
+  const typed = lineBounds(line, box, set ? 0 : typedWidth);
+  const grown = set && look?.at.angle === 0 ? Math.max(0, set.top + typedHeight - look.at.height) : 0;
+  const below = typed.bottom + grown + 10;
   const above = typed.top - noteHeight - 10;
   return {
     left: Math.max(8, Math.min(start, width - noteWidth - 8)),
@@ -167,35 +227,34 @@ let fontText = $derived.by(() => {
 
 /** Answers a question, then goes back to typing (if the line is still open). */
 function answer(action: () => Promise<void>) {
-  layer.querySelector<HTMLInputElement>(".line-input")?.focus({ preventScroll: true });
+  layer.querySelector<HTMLElement>(".line-input")?.focus({ preventScroll: true });
   action().catch(fail);
 }
 </script>
 
 <div class="edit-layer" bind:this={layer}>
-  {#if !page?.isProtected}
-    {#each page?.lines ?? [] as l, i (i)}
-      {const r = $derived(lineBox(l, box))}
-      {#if !edit || i !== edit.index}
-        <button
-          class="line"
-          style:left="{r.left}px"
-          style:top="{r.top}px"
-          style:width="{r.width}px"
-          style:height="{r.height}px"
-          style:transform="rotate({r.angle}deg)"
-          aria-label={i18n.t("edit-line", { text: l.text })}
-          onkeydown={(e) => (e.key === " " || e.key === "Enter") && e.stopPropagation()}
-          onclick={() => openLine(tab, index, l, (e) => onerror?.(e)).catch(fail)}
-        ></button>
-      {/if}
-    {/each}
-  {/if}
+  {#each targets as t (`${t.lines ? "p" : "l"}${t.index}`)}
+    {const l = $derived(t.line)}
+    {const r = $derived(lineBox(l, box))}
+    {#if !edit || t.index !== edit.index}
+      <button
+        class="line"
+        style:left="{r.left}px"
+        style:top="{r.top}px"
+        style:width="{r.width}px"
+        style:height="{r.height}px"
+        style:transform="rotate({r.angle}deg)"
+        aria-label={i18n.t("edit-line", { text: l.text })}
+        onkeydown={(e) => (e.key === " " || e.key === "Enter") && e.stopPropagation()}
+        onclick={(e) => openLine(tab, index, t, (e) => onerror?.(e), caretAt(t, e)).catch(fail)}
+      ></button>
+    {/if}
+  {/each}
 
   {#if edit && look}
     {const l = $derived(look)}
     <div
-      class={["line-editor", l.anchor]}
+      class={["line-editor", l.anchor, { justify: edit.line.align === "justify" }]}
       style:left="{l.at.left}px"
       style:top="{l.at.top}px"
       style:width="{l.at.width}px"
@@ -211,25 +270,53 @@ function answer(action: () => Promise<void>) {
       style:--space="{l.wordSpacing}px"
       style:--drop="{l.drop}px"
     >
-      <span class="measure" style:font-size="{l.natural}px" style:word-spacing="0" bind:clientWidth={naturalWidth}
-        aria-hidden="true">{edit.line.text}</span>
-      <span class="measure" bind:clientWidth={typedWidth} aria-hidden="true">{edit.text}</span>
-      <div class="field" style:width="{Math.max(l.at.width, typedWidth) + 6}px">
-      <input
-        class="line-input"
-        type="text"
-        dir={edit.line.rtl ? "rtl" : "ltr"}
-        value={edit.text}
-        readonly={edit.saving}
-        spellcheck="false"
-        autocomplete="off"
-        aria-label={i18n.t("annot-edit")}
-        aria-describedby={notice ? "line-note" : undefined}
-        {@attach focus}
-        oninput={(e) => typeLine(e.currentTarget.value)}
-        onkeydown={onKey}
-      />
-      </div>
+      {#if set}
+        <div
+          class="paragraph"
+          style:top="{set.top}px"
+          style:--step="{set.step}px"
+          style:--text="{set.size}px"
+          style:--indent="{set.indent}px"
+          style:padding-inline-start="{set.inset}px"
+        >
+          <div class="cover" style:top="{-set.top - 2}px"
+            style:height="{Math.max(l.at.height, set.top + typedHeight) + 4}px"></div>
+          <div class="text sizer" dir={edit.line.rtl ? "rtl" : "ltr"} bind:clientHeight={typedHeight} aria-hidden="true">{edit.text}&#8203;</div>
+          <textarea
+            class="line-input text"
+            dir={edit.line.rtl ? "rtl" : "ltr"}
+            value={edit.text}
+            readonly={edit.saving}
+            spellcheck="false"
+            autocomplete="off"
+            aria-label={i18n.t("annot-edit")}
+            aria-describedby={notice ? "line-note" : undefined}
+            {@attach focus}
+            oninput={(e) => typeLine(e.currentTarget.value)}
+            onkeydown={onKey}
+          ></textarea>
+        </div>
+      {:else}
+        <span class="measure" style:font-size="{l.natural}px" style:word-spacing="0" bind:clientWidth={naturalWidth}
+          aria-hidden="true">{edit.line.text}</span>
+        <span class="measure" bind:clientWidth={typedWidth} aria-hidden="true">{edit.text}</span>
+        <div class="field" style:width="{Math.max(l.at.width, typedWidth) + 6}px">
+        <input
+          class="line-input"
+          type="text"
+          dir={edit.line.rtl ? "rtl" : "ltr"}
+          value={edit.text}
+          readonly={edit.saving}
+          spellcheck="false"
+          autocomplete="off"
+          aria-label={i18n.t("annot-edit")}
+          aria-describedby={notice ? "line-note" : undefined}
+          {@attach focus}
+          oninput={(e) => typeLine(e.currentTarget.value)}
+          onkeydown={onKey}
+        />
+        </div>
+      {/if}
     </div>
 
     {#if notice || used}
@@ -260,7 +347,7 @@ function answer(action: () => Promise<void>) {
               onchange={(font) => answer(() => chooseLineFont(font))} />
           </div>
         {:else if notice === "too-long"}
-          <p role="status">{i18n.t(edit.shrink ? "edit-still-too-long" : "edit-too-long")}</p>
+          <p role="status">{i18n.t(`${edit.shrink ? "edit-still-too-long" : "edit-too-long"}${edit.lines ? "-paragraph" : ""}`)}</p>
           <div class="actions">
             {#if !edit.shrink}
               <button class="primary" onclick={() => answer(() => answerTooLong("shrink"))}>{i18n.t("edit-shrink")}</button>
@@ -334,6 +421,49 @@ function answer(action: () => Promise<void>) {
   .measure {
     position: absolute;
     visibility: hidden;
+  }
+  /* A paragraph: a hidden copy makes the box as high as its text. */
+  .paragraph {
+    position: absolute;
+    inset-inline: 0;
+    display: grid;
+  }
+  .paragraph .cover {
+    position: absolute;
+    inset-inline: -4px;
+    border-radius: 2px;
+    background: var(--background);
+    outline: 1.5px solid var(--accent);
+  }
+  .paragraph .text {
+    position: relative;
+    grid-area: 1 / 1;
+    inset: auto;
+    width: auto;
+    min-width: 0;
+    margin: 0;
+    /* (Room at the ends for rounding, so no word wraps too early.) */
+    margin-inline: -1px;
+    padding: 0;
+    border: none;
+    font: var(--style) var(--weight) var(--text) / var(--step) var(--family);
+    letter-spacing: 0;
+    word-spacing: 0;
+    text-indent: var(--indent);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    overflow: hidden;
+    resize: none;
+    transform: none;
+  }
+  .paragraph .sizer {
+    visibility: hidden;
+  }
+  .justify .paragraph .text {
+    text-align: justify;
+  }
+  .left .paragraph .sizer {
+    text-align: left;
   }
   /* What the page has there is covered, and what's typed drawn in its place. */
   .field {

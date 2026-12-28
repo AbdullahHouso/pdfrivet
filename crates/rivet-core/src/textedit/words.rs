@@ -203,19 +203,18 @@ pub(super) fn directions(bits: Vec<Bit>, pieces: &[Piece], rtl: bool) -> Vec<(Bi
     out
 }
 
-/// The order `bits` are seen in, from left to right.
-pub(super) fn seen(bits: &[(Bit, Level)]) -> Vec<usize> {
-    let levels: Vec<Level> = bits.iter().map(|b| b.1).collect();
-    BidiInfo::reorder_visual(&levels)
+/// The order bits with these levels are seen in, from left to right.
+pub(super) fn seen(levels: &[Level]) -> Vec<usize> {
+    BidiInfo::reorder_visual(levels)
 }
 
 /// Whether the pieces, put in order again, land where they are now. (Not so
 /// for some nested directions; such a line is written anew as a whole.)
 pub(super) fn in_order(pieces: &[Piece], rtl: bool) -> bool {
     let bits = (0..pieces.len()).map(Bit::Kept).collect();
-    let bits = directions(bits, pieces, rtl);
-    let seen = seen(&bits);
-    seen.iter()
+    let (_, levels): (Vec<_>, Vec<_>) = directions(bits, pieces, rtl).into_iter().unzip();
+    seen(&levels)
+        .iter()
         .enumerate()
         .all(|(seat, &i)| pieces[i].seat == seat)
 }
@@ -279,6 +278,7 @@ mod tests {
         let cut = directions(bits, &[], true);
         let texts: Vec<_> = cut.iter().map(|(b, _)| b.text(&[])).collect();
         assert_eq!(texts, ["رقم", "12", " ", "abc"]);
-        assert_eq!(seen(&cut), [3, 2, 1, 0]);
+        let levels: Vec<_> = cut.iter().map(|(_, level)| *level).collect();
+        assert_eq!(seen(&levels), [3, 2, 1, 0]);
     }
 }

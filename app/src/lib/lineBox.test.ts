@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { EditableLine } from "./bindings/EditableLine";
-import { commonColor, fitText, lineAnchor, lineBounds, lineBox, lineColor, lineFamily } from "./lineBox";
+import {
+  commonColor,
+  editTargets,
+  fitText,
+  letterAt,
+  lineAnchor,
+  lineBounds,
+  lineBox,
+  lineColor,
+  lineFamily,
+  paragraphSet,
+} from "./lineBox";
 
 const line = (change: Partial<EditableLine> = {}): EditableLine => ({
   text: "one two three",
@@ -99,5 +110,49 @@ describe("the look of the editor", () => {
     const ink = [0, 0, 0, 255];
     expect(commonColor(new Uint8ClampedArray([...white, ...ink, ...white]))).toBe("#ffffff");
     expect(commonColor(new Uint8ClampedArray([0, 0, 9, 255]))).toBe("#000009");
+  });
+});
+
+describe("paragraphs", () => {
+  const at = (left: number, right: number, top: number) =>
+    line({
+      corners: [
+        { x: left, y: top },
+        { x: right, y: top },
+        { x: right, y: top + 0.02 },
+        { x: left, y: top + 0.02 },
+      ],
+    });
+  const page = {
+    lines: [at(0.15, 0.5, 0.1), at(0.1, 0.5, 0.13), at(0.1, 0.3, 0.16)],
+    paragraphs: [{ lines: [0, 1, 2], text: "all of it", align: "left" as const }],
+    hasUnreadable: false,
+    isScan: false,
+    isSigned: false,
+    isProtected: false,
+  };
+
+  it("have a box around their lines", () => {
+    const [target, ...others] = editTargets(page, "paragraph");
+    expect(others).toEqual([]);
+    expect(target.line.text).toBe("all of it");
+    const box = { width: 1000, height: 1000, rotation: 0 } as const;
+    const r = lineBox(target.line, box);
+    expect([r.left, r.top, r.width, r.height].map(Math.round)).toEqual([100, 100, 400, 80]);
+    for (const rotation of [0, 90, 180] as const) {
+      const set = paragraphSet(target, { ...box, rotation });
+      expect(set.step).toBeCloseTo(30);
+      expect(set.indent).toBeCloseTo(50);
+      expect(set.inset).toBeCloseTo(0);
+      expect(set.baseline).toBeCloseTo(16);
+      expect(set.widths.map(Math.round)).toEqual([350, 400, 200]);
+    }
+  });
+
+  it("open at the letter that was clicked", () => {
+    const width = (text: string) => text.length * 10;
+    expect(letterAt("abcdef", 0, width)).toBe(0);
+    expect(letterAt("abcdef", 0.51, width)).toBe(3);
+    expect(letterAt("abcdef", 1, width)).toBe(6);
   });
 });

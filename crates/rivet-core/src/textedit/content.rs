@@ -17,12 +17,19 @@ pub(super) enum Operand {
 }
 
 /// An operator with its operands.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) struct Op {
     pub name: Vec<u8>,
     pub args: Vec<Operand>,
     /// Its bytes in the content, operands included.
     pub range: Range<usize>,
+}
+
+/// Equal operators do the same, wherever they are.
+impl PartialEq for Op {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.name, &self.args) == (&other.name, &other.args)
+    }
 }
 
 impl Op {

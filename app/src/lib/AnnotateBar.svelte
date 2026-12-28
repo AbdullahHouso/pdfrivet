@@ -14,7 +14,7 @@ import { fade, out } from "./motion";
 import { type RivetError, toRivetError } from "./pdf";
 import SignatureDialog from "./SignatureDialog.svelte";
 import SizeField from "./SizeField.svelte";
-import { settings } from "./settings.svelte";
+import { type EditBy, settings } from "./settings.svelte";
 import { type Signature, signatures } from "./signatures.svelte";
 import type { Tab } from "./tabs.svelte";
 
@@ -51,14 +51,19 @@ $effect(() => {
   };
 });
 
+const EDIT_BY: { value: EditBy; label: string; hint: string }[] = [
+  { value: "paragraph", label: "edit-by-paragraph", hint: "edit-by-paragraph-hint" },
+  { value: "line", label: "edit-by-line", hint: "edit-by-line-hint" },
+];
+
 /** What can be edited on the page being read. */
 let editHint = $derived.by(() => {
   const page = tab.editable.get(tab.page);
   if (page?.isProtected) return i18n.t("error-edit-protected");
   if (page?.isScan) return i18n.t("edit-hint-scan");
   if (page?.lines.length === 0) return i18n.t(page.hasUnreadable ? "edit-hint-unreadable" : "edit-hint-none");
-  if (page?.hasUnreadable) return `${i18n.t("edit-hint")} ${i18n.t("edit-hint-some")}`;
-  return i18n.t("edit-hint");
+  const how = i18n.t(settings.editBy === "paragraph" ? "edit-hint-paragraph" : "edit-hint");
+  return page?.hasUnreadable ? `${how} ${i18n.t("edit-hint-some")}` : how;
 });
 
 type ToolButton = { tool: AnnotTool; icon: ComponentProps<typeof Icon>["name"]; label: string };
@@ -352,6 +357,14 @@ async function run(action: (t: Tab) => Promise<unknown>) {
       {/if}
     </div>
   {:else if current === "edit"}
+    <div class="segmented by" role="radiogroup" aria-label={i18n.t("edit-by")}>
+      {#each EDIT_BY as o (o.value)}
+        <button role="radio" aria-checked={settings.editBy === o.value} title={i18n.t(o.hint)}
+          onclick={() => run(async () => void ((await finishLine()) && (settings.editBy = o.value)))}>
+          {i18n.t(o.label)}
+        </button>
+      {/each}
+    </div>
     <p class="hint">{editHint}</p>
   {:else if current === null}
     <p class="hint">{i18n.t("annot-hint")}</p>
@@ -432,6 +445,12 @@ async function run(action: (t: Tab) => Promise<unknown>) {
     gap: 6px;
     white-space: nowrap;
   }
+  .by button {
+    padding-block: 4px;
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+  .by button[aria-checked="true"],
   .edit[aria-checked="true"],
   .icon[aria-checked="true"],
   .icon[aria-pressed="true"] {

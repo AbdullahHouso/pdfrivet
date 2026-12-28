@@ -7,7 +7,9 @@ use pdfium_render::prelude::*;
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::{LineAlign, LineChange, LineFont, LineOutcome, PageLines, Script, TextLine};
+use super::{
+    LineAlign, LineChange, LineFont, LineOutcome, PageLines, Script, TextLine, TextParagraph,
+};
 use crate::geometry::{Affine, PageGeometry};
 use crate::text::TextPage;
 use crate::{Color, Document, Error, ErrorCode, PagePoint, Result, Snapshot};
@@ -18,6 +20,8 @@ use crate::{Color, Document, Error, ErrorCode, PagePoint, Result, Snapshot};
 #[ts(export, rename_all = "camelCase")]
 pub struct EditablePage {
     pub lines: Vec<EditableLine>,
+    /// Which lines are paragraphs, that can be edited as one.
+    pub paragraphs: Vec<TextParagraph>,
     /// The page has text that can't be edited (its font can't be read).
     pub has_unreadable: bool,
     /// The page is a picture, perhaps with invisible text over it: a scan.
@@ -77,6 +81,7 @@ impl Document {
         let colors = Colors::read(self.pdfium, &page);
         let PageLines {
             lines,
+            paragraphs,
             skipped,
             pictures,
             ..
@@ -86,6 +91,11 @@ impl Document {
             is_signed: self.is_signed(),
             is_protected: self.rights().encrypted,
             is_scan: lines.is_empty() && pictures > 0 && skipped.is_empty(),
+            paragraphs: if place.is_some() {
+                paragraphs
+            } else {
+                Vec::new()
+            },
             lines: match place {
                 Some(place) => lines
                     .into_iter()

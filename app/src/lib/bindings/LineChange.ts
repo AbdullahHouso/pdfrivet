@@ -2,7 +2,7 @@
 import type { TextFont } from "./TextFont";
 
 /**
- * New text for a line.
+ * New text for a line, or for the paragraph it's in.
  */
 export type LineChange = { 
 /**
@@ -10,6 +10,11 @@ export type LineChange = {
  * nothing is changed.
  */
 line: number, was: string | null, 
+/**
+ * The text is that of the line's whole paragraph (`was` too): its words
+ * are put on lines again. It may have line breaks.
+ */
+paragraph: boolean, 
 /**
  * Empty: the line goes.
  */

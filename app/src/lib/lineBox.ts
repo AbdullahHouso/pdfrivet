@@ -3,7 +3,83 @@
 import { type PageBox, toPx } from "./annotGeometry";
 import type { Color } from "./bindings/Color";
 import type { EditableLine } from "./bindings/EditableLine";
+import type { EditablePage } from "./bindings/EditablePage";
+import type { PagePoint } from "./bindings/PagePoint";
 import { cssFamily } from "./textBox";
+
+/** What a click opens for typing: a line, or a paragraph's lines as one. */
+export interface EditTarget {
+  /** The number of its (first) line on the page. */
+  index: number;
+  line: EditableLine;
+  /** The paragraph's lines, first to last. */
+  lines: EditableLine[] | null;
+}
+
+/** What can be edited on a page: its paragraphs and the lines in none, or only lines. */
+export function editTargets(page: EditablePage, by: "paragraph" | "line"): EditTarget[] {
+  const paragraphs = by === "paragraph" ? page.paragraphs : [];
+  const joined = new Set(paragraphs.flatMap((p) => p.lines));
+  const single = page.lines.map((line, index) => ({ index, line, lines: null })).filter((t) => !joined.has(t.index));
+  const several = paragraphs.map((p) => {
+    const lines = p.lines.map((n) => page.lines[n]);
+    const { text, align } = p;
+    const runs = lines.flatMap((l) => l.runs);
+    return { index: p.lines[0], lines, line: { ...lines[0], text, align, runs, corners: around(lines) } };
+  });
+  return [...several, ...single];
+}
+
+/** The corners of a box around lines, turned as they are. */
+function around(lines: EditableLine[]): EditableLine["corners"] {
+  const [o, right, , down] = lines[0].corners;
+  const unit = (p: PagePoint) => {
+    const length = Math.hypot(p.x - o.x, p.y - o.y) || 1;
+    return { x: (p.x - o.x) / length, y: (p.y - o.y) / length };
+  };
+  const [u, v] = [unit(right), unit(down)];
+  const points = lines.flatMap((l) => l.corners).map((p) => ({ x: p.x - o.x, y: p.y - o.y }));
+  const along = points.map((p) => p.x * u.x + p.y * u.y);
+  const across = points.map((p) => p.x * v.x + p.y * v.y);
+  const at = (a: number, b: number) => ({ x: o.x + a * u.x + b * v.x, y: o.y + a * u.y + b * v.y });
+  const [left, end, top, bottom] = [Math.min(...along), Math.max(...along), Math.min(...across), Math.max(...across)];
+  return [at(left, top), at(end, top), at(end, bottom), at(left, bottom)];
+}
+
+/** How a paragraph's lines are set, in px: their distance, the first one's own start and its baseline. */
+export function paragraphSet(target: EditTarget, page: PageBox) {
+  const boxes = (target.lines ?? [target.line]).map((l) => lineBox(l, page));
+  const [first, second] = boxes;
+  const whole = lineBox(target.line, page);
+  const turn = (whole.angle * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+  // How far a box's start is along the text, and how far down.
+  const along = (b: LineBox) => (b.left - whole.left) * cos + (b.top - whole.top) * sin;
+  const down = (b: LineBox) => (b.top - whole.top) * cos - (b.left - whole.left) * sin;
+  const last = boxes[boxes.length - 1];
+  const baseline = target.line.baseline * first.height;
+  const starts = (b: LineBox) => (target.line.rtl ? whole.width - along(b) - b.width : along(b));
+  return {
+    step: boxes.length > 1 ? (down(last) - down(first)) / (boxes.length - 1) : first.height,
+    indent: second && target.line.align !== "center" ? starts(first) - starts(second) : 0,
+    /** Where the other lines start. */
+    inset: second && target.line.align !== "center" ? starts(second) : 0,
+    baseline: down(first) + baseline,
+    widths: boxes.map((b) => b.width),
+  };
+}
+
+/** The letter of `text` that is `part` (0..1) of its width from where it starts. */
+export function letterAt(text: string, part: number, widthOf: (text: string) => number): number {
+  const wanted = part * widthOf(text);
+  let before = 0;
+  for (let i = 1; i <= text.length; i++) {
+    const width = widthOf(text.slice(0, i));
+    if (width >= wanted) return wanted - before < width - wanted ? i - 1 : i;
+    before = width;
+  }
+  return text.length;
+}
 
 /** A line's box on the page, in px: its top left corner as the text runs, size and turn (degrees). */
 export interface LineBox {

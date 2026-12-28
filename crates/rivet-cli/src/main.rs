@@ -54,6 +54,9 @@ enum Command {
         /// Make the line smaller if it doesn't fit.
         #[arg(long)]
         shrink: bool,
+        /// The text is that of the line's whole paragraph, and wraps again.
+        #[arg(long)]
+        paragraph: bool,
     },
 }
 
@@ -93,6 +96,10 @@ fn main() -> Result<()> {
                     );
                 }
             }
+            for paragraph in &found.paragraphs {
+                let lines: Vec<u32> = paragraph.lines.iter().map(|n| n + 1).collect();
+                println!("paragraph {lines:?} {:?}", paragraph.align);
+            }
             for (why, count) in &found.skipped {
                 println!("skipped {count} text operators: {why}");
             }
@@ -108,12 +115,14 @@ fn main() -> Result<()> {
             text,
             output,
             shrink,
+            paragraph,
         } => {
             let line = line.checked_sub(1).context("lines are numbered from 1")?;
             let change = textedit::LineChange {
                 line,
                 text,
                 shrink,
+                paragraph,
                 ..Default::default()
             };
             let (bytes, outcome) =

@@ -80,6 +80,37 @@ pub(super) struct TextState {
 /// The last colour space (`cs`) and colour operators, if any.
 pub(super) type Fill = [Option<Arc<Op>>; 2];
 
+/// A fill colour, to tell whether two are the same however they're written:
+/// black is where everything starts, and `0 g`, and `0 0 0 rg`.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum FillColor {
+    Rgb([u8; 3]),
+    Other(Fill),
+}
+
+pub(super) fn fill_color(fill: &Fill) -> FillColor {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [space, color] = fill;
+    let Some(op) = color.as_ref().filter(|_| space.is_none()) else {
+        return match space {
+            None => FillColor::Rgb([0; 3]),
+            Some(_) => FillColor::Other(fill.clone()),
+        };
+    };
+    let rgb = match op.name.as_slice() {
+        b"g" => op.numbers().map(|[g]| [g; 3]),
+        b"rg" => op.numbers(),
+        b"k" => op
+            .numbers()
+            .map(|[c, m, y, k]| [c, m, y].map(|v| (1.0 - v) * (1.0 - k))),
+        _ => None,
+    };
+    rgb.map_or_else(
+        || FillColor::Other(fill.clone()),
+        |rgb| FillColor::Rgb(rgb.map(byte)),
+    )
+}
+
 /// An operator that shows text, and where it starts from.
 pub(super) struct Show {
     /// The part of the page it's in, and its index among the operators there.
@@ -129,6 +160,14 @@ pub(super) struct Edge {
     pub top: f32,
 }
 
+/// A level edge on the page: the top or bottom of a box or picture, a rule.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Rule {
+    pub y: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
 /// More edges than this belong to a drawing, not to tables and boxes.
 const MAX_EDGES: usize = 20_000;
 /// How deep groups may be nested, and how many a page may draw.
@@ -141,6 +180,7 @@ pub(super) struct Walk {
     pub shows: Vec<Show>,
     pub glyphs: Vec<Glyph>,
     pub edges: Vec<Edge>,
+    pub levels: Vec<Rule>,
     /// Text drawn in fonts that can't be read, by why.
     pub skipped: HashMap<&'static str, usize>,
     /// Operators that show invisible text (what a scanner recognized).
@@ -185,6 +225,9 @@ impl Walk {
         let mut tm = IDENTITY;
         let mut line_tm = IDENTITY;
         let mut path: Vec<PathPoint> = Vec::new();
+        // Levels of the path so far. They count when it's painted; many
+        // programs cut every line of text out with a box that isn't.
+        let mut levels: Vec<Rule> = Vec::new();
         // Open marked content, and whether each says what its text reads as.
         let mut marked: Vec<Option<ActualText>> = Vec::new();
 
@@ -212,11 +255,11 @@ impl Walk {
                 b"re" => {
                     if let Some([x, y, w, h]) = op.numbers() {
                         let corners = [(x, y), (x, y + h), (x + w, y + h), (x + w, y)];
-                        self.sides(&corners.map(|p| apply(ctm, p)));
+                        levels.extend(self.sides(&corners.map(|p| apply(ctm, p))));
                     }
                 }
                 b"m" => {
-                    self.shape(std::mem::take(&mut path));
+                    levels.extend(self.shape(std::mem::take(&mut path)));
                     path.extend(op.numbers().map(|[x, y]| (apply(ctm, (x, y)), false)));
                 }
                 b"h" => {
@@ -235,7 +278,11 @@ impl Walk {
                     path.extend(end.map(|p| (apply(ctm, p), false)));
                 }
                 b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n" => {
-                    self.shape(std::mem::take(&mut path));
+                    levels.extend(self.shape(std::mem::take(&mut path)));
+                    if op.name != b"n" && self.levels.len() < MAX_EDGES {
+                        self.levels.append(&mut levels);
+                    }
+                    levels.clear();
                 }
                 b"Do" => match parts::drawn(doc, &self.parts, part, op) {
                     Drawn::Group { id, matrix }
@@ -246,7 +293,12 @@ impl Walk {
                         let inner = self.parts.len() - 1;
                         self.follow(doc, inner, concat(matrix, ctm), state.clone(), depth + 1);
                     }
-                    _ => self.pictures += 1,
+                    _ => {
+                        self.pictures += 1;
+                        let corners = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)];
+                        self.levels
+                            .extend(level_ends(&corners.map(|p| apply(ctm, p))));
+                    }
                 },
                 b"BMC" => marked.push(None),
                 b"BDC" => {
@@ -342,7 +394,8 @@ impl Walk {
 
     /// Notes the sides of a path that is a box, perhaps with round corners, or
     /// an upright line. (Drawings have sides too, but they say nothing.)
-    fn shape(&mut self, path: Vec<PathPoint>) {
+    /// Returns its levels.
+    fn shape(&mut self, path: Vec<PathPoint>) -> Vec<Rule> {
         let points: Vec<(f32, f32)> = path.iter().map(|p| p.0).collect();
         let mut level = 0.0f32;
         for pair in path.windows(2) {
@@ -354,32 +407,45 @@ impl Walk {
                 continue;
             }
             if dx.min(dy) > 0.5 {
-                return;
+                return Vec::new();
             }
             level = level.max(dx);
         }
         let xs = || points.iter().map(|p| p.0);
         let wide = xs().fold(f32::MIN, f32::max) - xs().fold(f32::MAX, f32::min);
-        if level >= 0.5 * wide {
-            self.sides(&points);
+        if level < 0.5 * wide {
+            return Vec::new();
         }
+        self.sides(&points)
     }
 
     /// Notes the left and right sides of a box with these corners (the same
-    /// one twice for an upright line).
-    fn sides(&mut self, corners: &[(f32, f32)]) {
-        let ends = |of: fn(&(f32, f32)) -> f32| {
-            corners
-                .iter()
-                .map(of)
-                .fold((f32::MAX, f32::MIN), |e, v| (e.0.min(v), e.1.max(v)))
-        };
-        let ((left, right), (bottom, top)) = (ends(|p| p.0), ends(|p| p.1));
+    /// one twice for an upright line). Returns its levels.
+    fn sides(&mut self, corners: &[(f32, f32)]) -> Vec<Rule> {
+        let ((left, right), (bottom, top)) = (ends(corners, |p| p.0), ends(corners, |p| p.1));
         if corners.len() > 1 && top - bottom > 1.0 && self.edges.len() < MAX_EDGES {
             self.edges
                 .extend([left, right].map(|x| Edge { x, bottom, top }));
         }
+        level_ends(corners)
     }
+}
+
+/// The least and most of what `of` says about the points.
+fn ends(points: &[(f32, f32)], of: fn(&(f32, f32)) -> f32) -> (f32, f32) {
+    points
+        .iter()
+        .map(of)
+        .fold((f32::MAX, f32::MIN), |e, v| (e.0.min(v), e.1.max(v)))
+}
+
+/// The bottom and top of a box with these corners.
+fn level_ends(corners: &[(f32, f32)]) -> Vec<Rule> {
+    let ((left, right), (bottom, top)) = (ends(corners, |p| p.0), ends(corners, |p| p.1));
+    if corners.len() < 2 || right - left <= 1.0 {
+        return Vec::new();
+    }
+    [bottom, top].map(|y| Rule { y, left, right }).to_vec()
 }
 
 /// A point of a path on the page, and whether a straight line leads to it.

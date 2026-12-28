@@ -9,9 +9,13 @@ use std::sync::Arc;
 
 use lopdf::{Document, ObjectId};
 use skrifa::MetadataProvider;
+use unicode_bidi::Level;
 
 use super::lines::{self, Item, Line, Matrix, Piece, Place, Script, Show, mirror};
+use super::paragraphs::{self, Shape};
 use super::pdffont::{self, PageFont, UNREADABLE};
+use super::reflow::{self, Breaks};
+use super::sent::{self, Sent};
 use super::words::{self, Bit};
 use super::{LineAlign, LineChange, LineOutcome, NewFont, Page, embed, parts};
 use crate::fonts::{self, LoadedFont, TextFont};
@@ -19,7 +23,7 @@ use crate::textlayout::{self, TextDirection, TextStyle};
 use crate::{Error, ErrorCode, Result, direction};
 
 /// Text is never shrunk below this share of its size.
-const LEAST_SHRINK: f32 = 0.5;
+pub(super) const LEAST_SHRINK: f32 = 0.5;
 /// A usual space, in font sizes.
 const SPACE: f32 = 0.25;
 
@@ -30,19 +34,42 @@ pub(super) fn change(
     change: &LineChange,
 ) -> Result<LineOutcome> {
     let page = Page::read(doc, page);
-    let line = page
-        .lines
-        .get(change.line as usize)
-        .filter(|l| change.was.as_ref().is_none_or(|was| *was == l.text))
-        .ok_or_else(|| Error::new(ErrorCode::Internal, "no such line"))?;
-    let text: String = change
-        .text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control())
-        .collect();
-    let plan = Plan::new(&page, line, text.trim(), change.font.as_ref())?;
-    let laid = plan.lay_out(change.shrink);
+    let number = change.line as usize;
+    let gone = || Error::new(ErrorCode::Internal, "no such line");
+    let joined = if change.paragraph {
+        let paragraph = page.paragraphs.iter().find(|p| p.contains(&number));
+        Some(paragraphs::join(&page.lines, paragraph.ok_or_else(gone)?))
+    } else {
+        None
+    };
+    let line = match &joined {
+        Some((line, _)) => line,
+        None => page.lines.get(number).ok_or_else(gone)?,
+    };
+    if change.was.as_ref().is_some_and(|was| *was != line.text) {
+        return Err(gone());
+    }
+    let clean = |text: &str| -> String {
+        text.chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect()
+    };
+    let (plan, laid) = match &joined {
+        Some((_, shape)) => {
+            let lines: Vec<String> = change.text.split('\n').map(clean).collect();
+            let (text, breaks): (String, Breaks) = reflow::one_line(&lines.join("\n"));
+            let plan = Plan::new(&page, line, &text, change.font.as_ref(), Some(shape))?;
+            let laid = plan.lay_out_paragraph(shape, &breaks, change.shrink);
+            (plan, laid)
+        }
+        None => {
+            let text = clean(&change.text);
+            let plan = Plan::new(&page, line, text.trim(), change.font.as_ref(), None)?;
+            let laid = plan.lay_out(change.shrink);
+            (plan, laid)
+        }
+    };
 
     // Rewrite the content from its end, so earlier positions stay right.
     let mut changes: Vec<(Range<usize>, String)> = Vec::new();
@@ -81,12 +108,14 @@ pub(super) fn change(
 }
 
 /// What a line becomes: its bits in reading order, and the new ones in hunks.
-struct Plan<'a> {
-    page: &'a Page,
-    line: &'a Line,
-    bits: Vec<Bit>,
-    /// The order the bits are seen in, from left to right.
-    seen: Vec<usize>,
+pub(super) struct Plan<'a> {
+    pub page: &'a Page,
+    /// The line, or a paragraph's lines as one.
+    pub line: &'a Line,
+    shape: Option<&'a Shape>,
+    pub bits: Vec<Bit>,
+    /// Which way each bit runs.
+    pub levels: Vec<Level>,
     hunks: Vec<Hunk>,
     /// Which hunk each new bit is in, and which of its texts it is.
     texts: HashMap<usize, (usize, usize)>,
@@ -135,27 +164,50 @@ enum Ink {
 }
 
 /// Where everything goes.
-struct Laid {
-    /// How far along the line each old glyph that stays is drawn (its origin).
-    kept: HashMap<usize, f32>,
-    /// How far along the line each new bit starts.
-    new: HashMap<usize, f32>,
+pub(super) struct Laid {
+    /// How far along the line each old glyph that stays is drawn (its origin),
+    /// and how far it moves up from its baseline.
+    pub kept: HashMap<usize, (f32, f32)>,
+    /// How far along the line each new bit starts, and the baseline it's on.
+    pub new: HashMap<usize, (f32, f32)>,
+    /// The order the bits are seen in, from left to right, line by line.
+    pub order: Vec<usize>,
     /// How much smaller everything is drawn (1: as it is).
-    scale: f32,
-    fits: bool,
+    pub scale: f32,
+    pub fits: bool,
     /// Spaces of no line (at the ends of this one, or between columns) that
     /// it now reaches over. They'd cut its words, so they go.
-    strays: Vec<usize>,
+    pub strays: Vec<usize>,
+    /// Old glyphs drawn elsewhere in the content.
+    pub sent: Vec<Sent>,
 }
 
 impl<'a> Plan<'a> {
-    fn new(page: &'a Page, line: &'a Line, text: &str, chosen: Option<&TextFont>) -> Result<Self> {
+    fn new(
+        page: &'a Page,
+        line: &'a Line,
+        text: &str,
+        chosen: Option<&TextFont>,
+        shape: Option<&'a Shape>,
+    ) -> Result<Self> {
         let pieces = &line.pieces;
-        let mut bits = if words::in_order(pieces, line.rtl) {
+        // (A paragraph's lines all are, or they wouldn't be one.)
+        let mut bits = if shape.is_some() || words::in_order(pieces, line.rtl) {
             words::plan(pieces, text)
         } else {
             words::plan(&[], text)
         };
+        // Nothing was drawn between a paragraph's lines. Words from two of them
+        // need a real space when they come next to each other.
+        if let Some(shape) = shape {
+            for bit in &mut bits {
+                if let Bit::Kept(p) = bit
+                    && shape.lines.iter().any(|l| l.pieces.end == *p)
+                {
+                    *bit = Bit::Gap(" ".to_owned(), Some(shape.space));
+                }
+            }
+        }
         let keeps = |bits: &[Bit]| bits.iter().any(|b| matches!(b, Bit::Kept(_)));
         // Text that has nothing of the old has its own direction.
         let rtl = if keeps(&bits) || !text.chars().any(char::is_alphabetic) {
@@ -164,7 +216,6 @@ impl<'a> Plan<'a> {
             direction::is_rtl_text(text)
         };
         let directed = words::directions(std::mem::take(&mut bits), pieces, rtl);
-        let seen = words::seen(&directed);
 
         let mut hunks: Vec<Hunk> = Vec::new();
         let mut texts = HashMap::new();
@@ -195,11 +246,13 @@ impl<'a> Plan<'a> {
             hunks.push(Hunk::new(page, (base, after), &written, chosen)?);
             at = end;
         }
+        let (bits, levels) = directed.into_iter().unzip();
         Ok(Self {
             page,
             line,
-            bits: directed.into_iter().map(|(bit, _)| bit).collect(),
-            seen,
+            shape,
+            bits,
+            levels,
             hunks,
             texts,
         })
@@ -217,62 +270,84 @@ impl<'a> Plan<'a> {
             .unwrap_or(NewFont::Original)
     }
 
+    pub fn is_gap(&self, bit: usize) -> bool {
+        self.bits[bit].is_gap(&self.line.pieces)
+    }
+
+    /// Puts the bits `seen` next to each other, from 0: how far each moves,
+    /// and how wide they are. Old pieces that were next to each other move
+    /// together. A space is `usual` wide, old ones as wide as they are or all
+    /// `even`, and `extra` more.
+    pub fn run(
+        &self,
+        seen: &[usize],
+        usual: f32,
+        even: Option<f32>,
+        extra: f32,
+    ) -> (Vec<f32>, f32) {
+        let pieces = &self.line.pieces;
+        let mut moved = Vec::with_capacity(seen.len());
+        let mut pen = 0.0f32;
+        let mut last: Option<(usize, f32)> = None;
+        for &i in seen {
+            let even = even.filter(|_| self.is_gap(i));
+            let spaces = |text: &str, one: f32| one * text.chars().count() as f32;
+            match (&self.bits[i], even) {
+                (Bit::Kept(p), None) => {
+                    let piece = &pieces[*p];
+                    let by = match last {
+                        Some((seat, by)) if piece.seat == seat + 1 => by,
+                        _ => pen - piece.from,
+                    };
+                    moved.push(by);
+                    pen = pen.max(piece.to + by);
+                    last = Some((piece.seat, by));
+                }
+                (Bit::Kept(p), Some(even)) => {
+                    moved.push(pen - pieces[*p].from);
+                    pen += spaces(&pieces[*p].text, even);
+                    last = None;
+                }
+                (new, _) => {
+                    moved.push(pen);
+                    pen += match (new, even) {
+                        (Bit::Gap(text, _), Some(even)) => spaces(text, even),
+                        (Bit::Gap(_, Some(width)), None) => *width,
+                        (Bit::Gap(text, None), None) => spaces(text, usual),
+                        _ => {
+                            let (hunk, text) = self.texts[&i];
+                            let hunk = &self.hunks[hunk];
+                            hunk.texts[text].width * hunk.em
+                        }
+                    };
+                    last = None;
+                }
+            }
+            if self.is_gap(i) {
+                pen += extra;
+                last = last.map(|(seat, by)| (seat, by + extra));
+            }
+        }
+        (moved, pen)
+    }
+
     fn lay_out(&self, shrink: bool) -> Laid {
         let pieces = &self.line.pieces;
         let place = &self.line.place;
         let usual = usual_gap(pieces, place.size);
-        let is_gap = |i: usize| self.bits[i].is_gap(pieces);
-
-        // From left to right: where each bit goes, from 0. Old pieces that
-        // were next to each other move together.
-        let run = |extra: f32| {
-            let mut moved = vec![0.0f32; self.bits.len()];
-            let mut pen = 0.0f32;
-            let mut last: Option<(usize, f32)> = None;
-            for &i in &self.seen {
-                match &self.bits[i] {
-                    Bit::Kept(p) => {
-                        let piece = &pieces[*p];
-                        let by = match last {
-                            Some((seat, by)) if piece.seat == seat + 1 => by,
-                            _ => pen - piece.from,
-                        };
-                        moved[i] = by;
-                        pen = pen.max(piece.to + by);
-                        last = Some((piece.seat, by));
-                    }
-                    new => {
-                        moved[i] = pen;
-                        pen += match new {
-                            Bit::Gap(text, width) => width.unwrap_or(usual * text.len() as f32),
-                            _ => {
-                                let (hunk, text) = self.texts[&i];
-                                let hunk = &self.hunks[hunk];
-                                hunk.texts[text].width * hunk.em
-                            }
-                        };
-                        last = None;
-                    }
-                }
-                if is_gap(i) {
-                    pen += extra;
-                    last = last.map(|(seat, by)| (seat, by + extra));
-                }
-            }
-            (moved, pen)
-        };
-        let (mut moved, mut width) = run(0.0);
+        let order = words::seen(&self.levels);
+        let (mut moved, mut width) = self.run(&order, usual, None, 0.0);
 
         // A stretched line is stretched again, unless too little is left of it.
         let full = place.to - place.from;
         let mut stretched = false;
-        let gaps = (0..self.bits.len()).filter(|&i| is_gap(i)).count() as f32;
+        let gaps = (0..self.bits.len()).filter(|&i| self.is_gap(i)).count() as f32;
         if self.line.align == LineAlign::Justify && gaps > 0.0 {
             let extra = (full - width) / gaps;
             let least = (0.6 * SPACE * place.size).min(usual) - usual;
             let most = (0.75 * place.size).max(2.0 * usual) - usual;
             if extra <= most {
-                (moved, width) = run(extra.max(least));
+                (moved, width) = self.run(&order, usual, None, extra.max(least));
                 stretched = extra >= least;
             }
         }
@@ -308,27 +383,31 @@ impl<'a> Plan<'a> {
         let mut laid = Laid {
             kept: HashMap::new(),
             new: HashMap::new(),
+            order: Vec::new(),
+            sent: Vec::new(),
             scale,
-            strays: self.strays(start, start + wide),
+            strays: self.strays(place.across, start, start + wide),
             fits: fits || shrink && scale > LEAST_SHRINK,
         };
-        for (i, bit) in self.bits.iter().enumerate() {
-            match bit {
+        for (&i, by) in order.iter().zip(moved) {
+            match &self.bits[i] {
                 Bit::Kept(p) => {
                     for &g in &pieces[*p].glyphs {
                         let now = along(place, self.page.walk.glyphs[g].start);
-                        laid.kept.insert(g, start + scale * (now + moved[i]));
+                        laid.kept.insert(g, (start + scale * (now + by), 0.0));
                     }
                 }
                 _ => {
-                    laid.new.insert(i, start + scale * moved[i]);
+                    laid.new.insert(i, (start + scale * by, place.across));
                 }
             }
         }
+        laid.order = order;
         laid
     }
 
-    fn strays(&self, from: f32, to: f32) -> Vec<usize> {
+    /// Spaces of no line where text on the baseline `across` now goes.
+    pub fn strays(&self, on: f32, from: f32, to: f32) -> Vec<usize> {
         let (place, walk) = (&self.line.place, &self.page.walk);
         let lines = self.page.lines.iter();
         let in_lines: HashSet<usize> = lines.flat_map(|l| l.glyphs.iter().copied()).collect();
@@ -337,12 +416,18 @@ impl<'a> Plan<'a> {
             let across = glyph.start.1 * place.way.0 - glyph.start.0 * place.way.1;
             glyph.blank
                 && walk.shows[glyph.show].part == self.line.part
-                && (across - place.across).abs() < 0.5 * place.size
+                && (across - on).abs() < 0.5 * place.size
                 && along(place, glyph.end) > from - place.size
                 && along(place, glyph.start) < to + place.size
                 && !in_lines.contains(&g)
         };
         (0..walk.glyphs.len()).filter(near).collect()
+    }
+
+    /// The baseline of the line glyph `g` was on.
+    fn home(&self, g: usize) -> f32 {
+        let home = self.shape.and_then(|s| s.homes.get(&g));
+        home.copied().unwrap_or(self.line.place.across)
     }
 
     /// Hunk `number` as content to go into the operator that draws its base
@@ -359,14 +444,8 @@ impl<'a> Plan<'a> {
         let base = &self.page.walk.glyphs[hunk.base];
         let show = &self.page.walk.shows[base.show];
         let state = &show.state;
-        let unfit = || {
-            Error::new(
-                ErrorCode::Internal,
-                "the text's position can't be worked out",
-            )
-        };
         if state.size == 0.0 || state.stretch == 0.0 {
-            return Err(unfit());
+            return Err(unplaced());
         }
         let factor = match &hunk.face {
             Face::Original => 1.0,
@@ -377,7 +456,8 @@ impl<'a> Plan<'a> {
         let on_page = lines::concat(base.tm, show.ctm);
         let unit = on_page[0].hypot(on_page[1]) * state.size.signum();
         let now = along(&self.line.place, base.start);
-        let back = lines::invert(show.ctm).ok_or_else(unfit)?;
+        let home = self.home(hunk.base);
+        let back = lines::invert(show.ctm).ok_or_else(unplaced)?;
 
         let mut out = String::new();
         if state.char_space != 0.0 {
@@ -389,24 +469,26 @@ impl<'a> Plan<'a> {
         // The font and rise set now.
         let mut set: Option<(String, f32)> = None;
         let mut rise = state.rise;
-        let mut stretch: Option<(f32, f32)> = None; // Where it starts, and the pen in it.
+        // Where it starts, on which baseline, and the pen in it.
+        let mut stretch: Option<(f32, f32, f32)> = None;
         let mut open = false;
-        for &i in &self.seen {
+        for &i in &laid.order {
             let text = match self.texts.get(&i) {
-                Some(&(of, text)) if of == number => text,
+                Some(&(of, text)) if of == number && laid.new.contains_key(&i) => text,
                 _ => {
                     stretch = None;
                     continue;
                 }
             };
-            let from = laid.new[&i];
+            let (from, across) = laid.new[&i];
             let (origin, mut pen) = match stretch {
-                Some(stretch) => stretch,
-                None => {
+                Some((origin, on, pen)) if on == across => (origin, pen),
+                _ => {
                     if std::mem::take(&mut open) {
                         out.push_str("] TJ\n");
                     }
                     let tm = lines::advance(on_page, (from - now) / unit);
+                    let tm = self.raised(tm, across - home);
                     out.push_str(&format!("{} Tm\n", matrix(lines::concat(tm, back))));
                     (from, 0.0)
                 }
@@ -448,7 +530,7 @@ impl<'a> Plan<'a> {
                 out.push_str(&code);
                 pen += draw.advance;
             }
-            stretch = Some((origin, pen));
+            stretch = Some((origin, across, pen));
         }
         if open {
             out.push_str("] TJ\n");
@@ -467,15 +549,24 @@ impl<'a> Plan<'a> {
                 out.push_str(&format!("{} {op}\n", num(was)));
             }
         }
-        let [a, b, _, _, e, f] = show.line_tm;
-        let (dx, dy) = (show.tm[4] - e, show.tm[5] - f);
-        let along = (dx * a + dy * b) / (a * a + b * b) + pen as f32;
-        out.push_str(&format!("{} Tm\n", matrix(show.line_tm)));
-        if along.abs() > 1e-4 {
-            let n = shift(along, state.size, state.stretch);
-            out.push_str(&format!("[{}] TJ\n", num(n)));
-        }
+        out.push_str(&back_to(show, pen));
         Ok(out)
+    }
+
+    /// `tm` (on the page), `up` further from the line's baseline.
+    pub fn raised(&self, mut tm: Matrix, up: f32) -> Matrix {
+        let (x, y) = self.line.place.way;
+        tm[4] -= y * up;
+        tm[5] += x * up;
+        tm
+    }
+
+    /// The hunks that are written, numbered: not a space where a line ends.
+    fn written(&self, laid: &Laid) -> Vec<(usize, &Hunk)> {
+        let bits = laid.new.keys().filter_map(|bit| self.texts.get(bit));
+        let written: HashSet<usize> = bits.map(|(hunk, _)| *hunk).collect();
+        let hunks = self.hunks.iter().enumerate();
+        hunks.filter(|(i, _)| written.contains(i)).collect()
     }
 
     /// The operator of `show` with the line's glyphs where they go now, or
@@ -490,18 +581,26 @@ impl<'a> Plan<'a> {
         } = &walk.shows[show];
         let place = &self.line.place;
         let moved = |g: usize| {
-            let target = laid.kept.get(&g)?;
-            Some(target - along(place, walk.glyphs[g].start))
+            let (target, up) = laid.kept.get(&g)?;
+            Some((target - along(place, walk.glyphs[g].start), *up))
         };
-        let same = |g: usize| {
-            !ours.contains(&g) || laid.scale == 1.0 && moved(g).is_some_and(|by| by.abs() < 1e-3)
-        };
+        let still = |(by, up): (f32, f32)| by.abs() < 1e-3 && up.abs() < 1e-3;
+        let same =
+            |g: usize| !ours.contains(&g) || laid.scale == 1.0 && moved(g).is_some_and(still);
         let glyph = |item: &Item| match item {
             Item::Glyph(g) => Some(*g),
             Item::Move(_) => None,
         };
-        let here = |h: &Hunk| walk.glyphs[h.base].show == show;
-        if items.iter().filter_map(glyph).all(same) && !self.hunks.iter().any(here) {
+        let here = |g: usize| walk.glyphs[g].show == show;
+        let hunks = self.written(laid);
+        let sent: HashSet<usize> = laid.sent.iter().flat_map(|s| &s.glyphs).copied().collect();
+        if items
+            .iter()
+            .filter_map(glyph)
+            .all(|g| same(g) && !sent.contains(&g))
+            && !hunks.iter().any(|(_, h)| here(h.base))
+            && !laid.sent.iter().any(|s| here(s.to))
+        {
             return Ok(None);
         }
 
@@ -535,6 +634,9 @@ impl<'a> Plan<'a> {
         let mut scale = 1.0f32;
         // Where the pen would be, and where it is (text space).
         let (mut was, mut pen) = (0.0f64, 0.0f64);
+        // How far above its own line it draws: words can go to other lines.
+        let mut raised = 0.0f32;
+        let mut left_line = false;
         out.push('[');
         for item in items {
             let g = match *item {
@@ -544,31 +646,49 @@ impl<'a> Plan<'a> {
                 }
                 Item::Glyph(g) => g,
             };
-            let mut insert = |out: &mut String, scale: &mut f32, pen: f64, after: bool| {
-                for (i, hunk) in self.hunks.iter().enumerate() {
-                    if (hunk.base, hunk.after) == (g, after) {
-                        set_scale(out, scale, 1.0);
-                        let new = self.write(i, hunk, laid, fonts, pen)?;
-                        out.push_str(&format!("] TJ\n{new}["));
+            let mut insert =
+                |out: &mut String, scale: &mut f32, raised: &mut f32, pen: f64, after: bool| {
+                    for &(i, hunk) in &hunks {
+                        if (hunk.base, hunk.after) == (g, after) {
+                            set_scale(out, scale, 1.0);
+                            let new = self.write(i, hunk, laid, fonts, pen)?;
+                            out.push_str(&format!("] TJ\n{new}["));
+                            *raised = 0.0;
+                        }
                     }
-                }
-                Ok::<_, Error>(())
-            };
-            insert(&mut out, &mut scale, pen, false)?;
+                    for sent in laid.sent.iter().filter(|s| (s.to, s.after) == (g, after)) {
+                        set_scale(out, scale, 1.0);
+                        let moved = self.write_sent(sent, laid, pen)?;
+                        out.push_str(&format!("] TJ\n{moved}["));
+                        *raised = 0.0;
+                    }
+                    Ok::<_, Error>(())
+                };
+            insert(&mut out, &mut scale, &mut raised, pen, false)?;
             let glyph = &walk.glyphs[g];
             let advance = f64::from(glyph.advance);
-            let (wanted, by) = if ours.contains(&g) {
-                let page = lines::concat(glyph.tm, walk.shows[show].ctm);
-                let unit = page[0].hypot(page[1]) * state.size.signum();
-                (laid.scale, moved(g).map(|by| by / unit))
+            let page = lines::concat(glyph.tm, walk.shows[show].ctm);
+            let unit = page[0].hypot(page[1]) * state.size.signum();
+            let (wanted, by) = if sent.contains(&g) {
+                (scale, None)
+            } else if ours.contains(&g) {
+                (laid.scale, moved(g))
             } else {
-                (1.0, Some(0.0))
+                (1.0, Some((0.0, 0.0)))
             };
-            if let Some(by) = by {
+            if let Some((by, up)) = by {
                 set_scale(&mut out, &mut scale, wanted);
-                let x = was + f64::from(by);
+                // (Text squeezed to nothing has no unit, but doesn't move.)
+                let step = if by == 0.0 { 0.0 } else { by / unit };
+                let x = was + f64::from(step);
                 let n = shift((x - pen) as f32, state.size * scale, state.stretch);
-                if n.abs() > 0.01 {
+                if (up - raised).abs() > 1e-3 {
+                    let tm = self.raised(lines::advance(page, step), up);
+                    let back = lines::invert(walk.shows[show].ctm).ok_or_else(unplaced)?;
+                    let tm = matrix(lines::concat(tm, back));
+                    out.push_str(&format!("] TJ\n{tm} Tm\n["));
+                    (pen, raised, left_line) = (x, up, true);
+                } else if n.abs() > 0.01 {
                     out.push_str(&num(n));
                     pen = x;
                 }
@@ -576,9 +696,15 @@ impl<'a> Plan<'a> {
                 pen += (advance - spacing(g)) * f64::from(scale) + spacing(g);
             }
             was += advance;
-            insert(&mut out, &mut scale, pen, true)?;
+            insert(&mut out, &mut scale, &mut raised, pen, true)?;
         }
         set_scale(&mut out, &mut scale, 1.0);
+        // (Text after it is placed from its line's start, which `Tm` moves.)
+        if left_line {
+            out.push_str("] TJ\n");
+            out.push_str(&back_to(&walk.shows[show], was));
+            return Ok(Some(out.replace("[] TJ", "")));
+        }
         let n = shift((was - pen) as f32, state.size, state.stretch);
         if n.abs() > 0.01 {
             out.push_str(&num(n));
@@ -596,18 +722,32 @@ impl<'a> Plan<'a> {
             .iter()
             .filter(|g| !laid.kept.contains_key(g));
         gone.copied()
-            .chain(self.hunks.iter().map(|h| h.base))
+            .chain(self.written(laid).iter().map(|(_, h)| h.base))
+            .chain(laid.sent.iter().map(|s| s.to))
             .filter_map(|g| self.page.walk.glyphs[g].span)
             .collect()
     }
 }
 
-/// Whether the file draws the line as it's read, first word first. (Some draw
-/// right-to-left lines from left to right.)
-fn onwards(line: &Line) -> bool {
-    let mut glyphs = line.pieces.iter().flat_map(|p| p.glyphs.iter());
-    let ends = glyphs.next().zip(glyphs.next_back());
-    ends.is_none_or(|(first, last)| first < last)
+pub(super) fn unplaced() -> Error {
+    Error::new(
+        ErrorCode::Internal,
+        "the text's position can't be worked out",
+    )
+}
+
+/// Puts the pen back on `show`'s own line, `pen` (text space) from its start.
+pub(super) fn back_to(show: &Show, pen: f64) -> String {
+    let state = &show.state;
+    let [a, b, _, _, e, f] = show.line_tm;
+    let (dx, dy) = (show.tm[4] - e, show.tm[5] - f);
+    let along = (dx * a + dy * b) / (a * a + b * b) + pen as f32;
+    let mut out = format!("{} Tm\n", matrix(show.line_tm));
+    if along.abs() > 1e-4 {
+        let n = shift(along, state.size, state.stretch);
+        out.push_str(&format!("[{}] TJ\n", num(n)));
+    }
+    out
 }
 
 /// The glyph whose look new text between the old pieces `before` and `after`
@@ -655,7 +795,7 @@ fn base(page: &Page, line: &Line, before: Option<usize>, after: Option<usize>) -
     let next = word(&mut line.pieces[to..].iter());
     let onwards = match (previous, next) {
         (Some(previous), Some(next)) => previous.0 < next.0,
-        _ => onwards(line),
+        _ => sent::onwards(&line.pieces),
     };
     let edge = |(first, last): (usize, usize), after| (if after { last } else { first }, after);
     let places = [
@@ -869,12 +1009,12 @@ impl NewFonts {
 }
 
 /// How far along a line a point of the page is.
-fn along(place: &Place, (x, y): (f32, f32)) -> f32 {
+pub(super) fn along(place: &Place, (x, y): (f32, f32)) -> f32 {
     x * place.way.0 + y * place.way.1
 }
 
 /// How wide a space is on this line, in points.
-fn usual_gap(pieces: &[Piece], size: f32) -> f32 {
+pub(super) fn usual_gap(pieces: &[Piece], size: f32) -> f32 {
     let mut gaps: Vec<f32> = pieces
         .iter()
         .filter(|p| p.text == " ")
@@ -977,23 +1117,23 @@ pub(super) fn replacement(font: &PageFont) -> (Arc<LoadedFont>, NewFont) {
 }
 
 /// The `TJ` number that moves the pen by `x` (text space).
-fn shift(x: f32, size: f32, stretch: f32) -> f32 {
+pub(super) fn shift(x: f32, size: f32, stretch: f32) -> f32 {
     let unit = size * stretch;
     if unit == 0.0 { 0.0 } else { -x * 1000.0 / unit }
 }
 
 /// A number as content: short, and never in exponent form.
-fn num(n: f32) -> String {
+pub(super) fn num(n: f32) -> String {
     let text = format!("{n:.5}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()
 }
 
-fn matrix(m: Matrix) -> String {
+pub(super) fn matrix(m: Matrix) -> String {
     m.map(num).join(" ")
 }
 
-fn hex(code: u32, bytes: usize) -> String {
+pub(super) fn hex(code: u32, bytes: usize) -> String {
     let digits: String = pdffont::code_to_bytes(code, bytes)
         .iter()
         .map(|b| format!("{b:02X}"))

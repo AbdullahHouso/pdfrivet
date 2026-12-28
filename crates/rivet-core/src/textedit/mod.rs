@@ -1,4 +1,4 @@
-//! Changing text that is already on a page, a line at a time.
+//! Changing text that is already on a page, a line or a paragraph at a time.
 //!
 //! PDFium can't do this well: it doesn't shape text, and writing a page back
 //! loses colours of things nobody touched. So the page's content is edited
@@ -18,8 +18,11 @@ mod embed;
 mod excerpt;
 mod heights;
 mod lines;
+mod paragraphs;
 mod parts;
 mod pdffont;
+mod reflow;
+mod sent;
 mod view;
 mod words;
 
@@ -33,7 +36,7 @@ use crate::fonts::TextFont;
 use crate::{Error, ErrorCode, Result};
 use content::Op;
 use excerpt::Excerpt;
-use lines::{Line, Walk};
+use lines::{FillColor, Line, Walk};
 use pdffont::PageFont;
 
 pub use align::LineAlign;
@@ -92,11 +95,24 @@ pub struct LineFont {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageLines {
     pub lines: Vec<TextLine>,
+    pub paragraphs: Vec<TextParagraph>,
     /// Text operators in fonts that can't be edited, by why.
     pub skipped: Vec<(&'static str, usize)>,
     /// Text operators that show nothing: what a scanner recognized.
     pub hidden: usize,
     pub pictures: usize,
+}
+
+/// Lines (two or more) that are one text: words can move from one to the next.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct TextParagraph {
+    /// Their numbers on the page, from the first line to the last.
+    pub lines: Vec<u32>,
+    /// Their text, with a space between lines.
+    pub text: String,
+    pub align: LineAlign,
 }
 
 /// The font new text was written in.
@@ -157,17 +173,27 @@ pub fn text_lines(bytes: &[u8], index: u32) -> Result<PageLines> {
             }
         })
         .collect();
+    let paragraphs = page.paragraphs.iter().map(|numbers| {
+        let (joined, _) = paragraphs::join(&page.lines, numbers);
+        TextParagraph {
+            lines: numbers.iter().map(|&n| n as u32).collect(),
+            text: joined.text,
+            align: joined.align,
+        }
+    });
+    let paragraphs = paragraphs.collect();
     let mut skipped: Vec<_> = page.walk.skipped.iter().map(|(&w, &n)| (w, n)).collect();
     skipped.sort_unstable();
     Ok(PageLines {
         lines,
+        paragraphs,
         skipped,
         hidden: page.walk.hidden,
         pictures: page.walk.pictures,
     })
 }
 
-/// New text for a line.
+/// New text for a line, or for the paragraph it's in.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
@@ -176,6 +202,9 @@ pub struct LineChange {
     /// nothing is changed.
     pub line: u32,
     pub was: Option<String>,
+    /// The text is that of the line's whole paragraph (`was` too): its words
+    /// are put on lines again. It may have line breaks.
+    pub paragraph: bool,
     /// Empty: the line goes.
     pub text: String,
     /// The font for the new words, instead of the one in the file.
@@ -250,17 +279,51 @@ fn page_id(doc: &Document, index: u32) -> Result<ObjectId> {
 struct Page {
     walk: Walk,
     lines: Vec<Line>,
+    /// The lines of each paragraph that has several.
+    paragraphs: Vec<Vec<usize>>,
     /// Where it starts and ends from left to right, in points.
     sides: (f32, f32),
+    /// Its lower end.
+    foot: f32,
 }
 
 impl Page {
     fn read(doc: &Document, id: ObjectId) -> Self {
         let walk = Walk::new(doc, id);
         let mut lines = lines::lines(&walk);
-        let sides = sides(doc, id);
+        let sides = ends(doc, id, 0).unwrap_or((0.0, 612.0));
         align::align(&mut lines, &walk.edges, sides);
-        Self { walk, lines, sides }
+        let mut page = Self {
+            walk,
+            lines,
+            paragraphs: Vec::new(),
+            sides,
+            foot: ends(doc, id, 1).map_or(0.0, |e| e.0),
+        };
+        // Lines that look alike have some text in the same weight and colour.
+        // (Not the same font: a line can be mostly in another language.)
+        let looks: Vec<Vec<(bool, FillColor)>> = page
+            .lines
+            .iter()
+            .map(|line| {
+                let mut looks = Vec::new();
+                for &g in &line.glyphs {
+                    let glyph = &page.walk.glyphs[g];
+                    let look = (
+                        page.font(g).2.name.bold,
+                        lines::fill_color(&page.walk.shows[glyph.show].state.fill),
+                    );
+                    if !glyph.blank && !looks.contains(&look) {
+                        looks.push(look);
+                    }
+                }
+                looks
+            })
+            .collect();
+        let alike = |a: usize, b: usize| looks[a].iter().any(|look| looks[b].contains(look));
+        let paragraphs = paragraphs::find(&page.lines, &page.walk.levels, &alike);
+        page.paragraphs = paragraphs;
+        page
     }
 
     fn op(&self, show: usize) -> &Op {
@@ -342,14 +405,15 @@ impl Page {
     }
 }
 
-/// Where a page starts and ends from left to right, in points.
-fn sides(doc: &Document, page: ObjectId) -> (f32, f32) {
+/// Where a page starts and ends from left to right (`axis` 0) or from its foot
+/// to its top (1), in points, if it says.
+fn ends(doc: &Document, page: ObjectId, axis: usize) -> Option<(f32, f32)> {
     let find = |key: &[u8]| {
         let mut node = doc.get_dictionary(page).ok()?;
         for _ in 0..64 {
             if let Ok(Object::Array(ends)) = node.get_deref(key, doc) {
                 let end = |i: usize| doc.dereference(ends.get(i)?).ok()?.1.as_float().ok();
-                let (a, b) = (end(0)?, end(2)?);
+                let (a, b) = (end(axis)?, end(axis + 2)?);
                 return Some((a.min(b), a.max(b)));
             }
             let parent = node.get(b"Parent").ok()?.as_reference().ok()?;
@@ -357,9 +421,8 @@ fn sides(doc: &Document, page: ObjectId) -> (f32, f32) {
         }
         None
     };
-    let paper = find(b"MediaBox").unwrap_or((0.0, 612.0));
-    match find(b"CropBox") {
-        Some((left, right)) => (left.max(paper.0), right.min(paper.1)),
-        None => paper,
+    match (find(b"MediaBox"), find(b"CropBox")) {
+        (Some(paper), Some(crop)) => Some((crop.0.max(paper.0), crop.1.min(paper.1))),
+        (paper, crop) => paper.or(crop),
     }
 }

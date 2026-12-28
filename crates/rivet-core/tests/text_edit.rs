@@ -686,6 +686,188 @@ fn the_engine_draws_the_change_and_its_undo() {
 /// Changes a sample of the lines of every PDF in `tests/private/` (real files,
 /// never committed) and checks that all other lines stay as they were. Run
 /// with `--ignored --nocapture`; prints counts only, never the files' text.
+/// Changes the first paragraph of the page; its lines' text after that.
+fn change_paragraph(before: &[u8], text: &str) -> (Vec<u8>, Vec<TextLine>, bool) {
+    let read = textedit::text_lines(before, 0).unwrap();
+    let change = LineChange {
+        line: read.paragraphs[0].lines[0],
+        was: Some(read.paragraphs[0].text.clone()),
+        paragraph: true,
+        text: text.to_owned(),
+        ..Default::default()
+    };
+    let (after, outcome) = textedit::replace_line(before, 0, &change).unwrap();
+    let mut lines = textedit::text_lines(&after, 0).unwrap().lines;
+    lines.sort_by(|a, b| b.start.1.total_cmp(&a.start.1));
+    (after, lines, outcome.fits)
+}
+
+fn texts(lines: &[TextLine]) -> Vec<&str> {
+    lines.iter().map(|l| l.text.as_str()).collect()
+}
+
+/// Every letter is 5 wide, lines are 14 apart, and more text is below.
+const PARAGRAPH: &str = "BT /F1 10 Tf 14 TL 20 300 Td (The quick red fox) Tj T* \
+    0 0 1 rg (jumps over) Tj 0 g ( the lazy) Tj T* (dog and sleeps now) Tj T* (until noon.) Tj \
+    0 -60 Td (Below) Tj ET";
+
+#[test]
+fn wraps_a_paragraph_again() {
+    let _serial = serial();
+    let before = page_with(PARAGRAPH);
+    let read = textedit::text_lines(&before, 0).unwrap();
+    assert_eq!(read.paragraphs.len(), 1);
+    assert_eq!(read.paragraphs[0].lines, [0, 1, 2, 3]);
+    let old = "The quick red fox jumps over the lazy dog and sleeps now until noon.";
+    assert_eq!(read.paragraphs[0].text, old);
+
+    // More words push others down, which keep their colour.
+    let new = old.replace("quick", "very very quick");
+    let (after, now, fits) = change_paragraph(&before, &new);
+    assert!(fits);
+    assert_eq!(
+        texts(&now),
+        [
+            "The very very quick",
+            "red fox jumps over",
+            "the lazy dog and",
+            "sleeps now until",
+            "noon.",
+            "Below"
+        ]
+    );
+    for (i, line) in now[..5].iter().enumerate() {
+        assert!((line.start.0 - 20.0).abs() < 0.02, "{line:?}");
+        assert!((line.start.1 - (300.0 - 14.0 * i as f32)).abs() < 0.02);
+        assert_eq!(line.font.raw_name, "Helvetica");
+    }
+    assert_eq!(now[5].start, read.lines[4].start);
+    let (_, text) = shown("wrap.pdf", &after);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(words.join(" "), format!("{new} Below"));
+
+    // Fewer words pull others up.
+    let (_, now, _) = change_paragraph(&before, &old.replace("jumps over ", ""));
+    assert_eq!(
+        texts(&now),
+        [
+            "The quick red fox",
+            "the lazy dog and",
+            "sleeps now until",
+            "noon.",
+            "Below"
+        ]
+    );
+    // From a line that starts where one did before, they only move.
+    let (_, now, _) = change_paragraph(&before, &format!("Once\n{old}"));
+    assert_eq!(now[0].text, "Once");
+    assert_eq!(texts(&now)[1..], texts(&read.lines)[..]);
+    assert!(
+        (now[2].start.1 - 272.0).abs() < 0.02 && now[2].runs.len() == 2,
+        "{now:?}"
+    );
+    // Lines before the change stay as they are, though the next word fits now.
+    let (_, now, _) = change_paragraph(&before, &old.replace("until noon", "all day"));
+    assert_eq!(texts(&now)[..3], texts(&read.lines)[..3]);
+    assert_eq!(now[3].text, "all day.");
+    // And back again, from the changed file.
+    let (again, now, _) = change_paragraph(&after, old);
+    assert_eq!(texts(&now), texts(&read.lines));
+    assert_eq!(textedit::text_lines(&again, 0).unwrap().paragraphs.len(), 1);
+}
+
+#[test]
+fn breaks_lines_where_asked() {
+    let before = page_with(PARAGRAPH);
+    let new = "The quick red fox\njumps over the lazy dog.\n\nThe end";
+    let (_, now, _) = change_paragraph(&before, new);
+    assert_eq!(
+        texts(&now),
+        [
+            "The quick red fox",
+            "jumps over the lazy",
+            "dog.",
+            "The end",
+            "Below"
+        ]
+    );
+    assert!(
+        (now[3].start.1 - (300.0 - 4.0 * 14.0)).abs() < 0.02,
+        "{now:?}"
+    );
+    let (_, now, _) = change_paragraph(&before, "");
+    assert_eq!(texts(&now), ["Below"]);
+}
+
+#[test]
+fn a_paragraph_stops_at_what_is_below() {
+    let before = page_with(PARAGRAPH);
+    let read = textedit::text_lines(&before, 0).unwrap();
+    let long = format!("{} {0}", read.paragraphs[0].text);
+    let (_, now, fits) = change_paragraph(&before, &long);
+    assert!(!fits, "{now:?}");
+    let change = LineChange {
+        paragraph: true,
+        shrink: true,
+        text: long,
+        ..Default::default()
+    };
+    let (after, outcome) = textedit::replace_line(&before, 0, &change).unwrap();
+    assert!(outcome.fits);
+    let now = textedit::text_lines(&after, 0).unwrap().lines;
+    let below = now.iter().find(|l| l.text == "Below").unwrap();
+    assert_eq!((below.start, below.size), (read.lines[4].start, 10.0));
+    for line in now.iter().filter(|l| l.text != "Below") {
+        assert!(
+            line.size < 10.0 && line.start.1 > below.start.1 + 7.0,
+            "{line:?}"
+        );
+        assert!(line.end.0 < 116.0, "{line:?}");
+    }
+}
+
+/// Arabic words that go to another line keep their own glyphs.
+#[test]
+fn wraps_justified_and_arabic_paragraphs() {
+    let _serial = serial();
+    let before = page_with(
+        "BT /F1 10 Tf 14 TL 20 300 Td 4 Tw (one two three four five six) Tj T* \
+         (six five four three two one) Tj T* (two one six five four three) Tj T* 0 Tw (one two.) Tj ET",
+    );
+    let read = textedit::text_lines(&before, 0).unwrap();
+    assert_eq!(read.paragraphs[0].align, LineAlign::Justify);
+    let new = read.paragraphs[0]
+        .text
+        .replace("six six five", "six six and five");
+    let (_, now, _) = change_paragraph(&before, &new);
+    assert_eq!(now[0], read.lines[0]);
+    for line in &now[..now.len() - 1] {
+        assert!((line.start.0 - 20.0).abs() < 0.1, "{line:?}");
+        assert!((line.end.0 - read.lines[0].end.0).abs() < 0.2, "{line:?}");
+    }
+    assert!(now[now.len() - 1].end.0 < 90.0);
+
+    // Two Arabic lines, written by us, then one more word at the start.
+    let before = page_with("BT /F1 10 Tf 240 300 Td (abcdefghijkl) Tj 35 -14 Td (ab cd) Tj ET");
+    let (first, _) = replace(&before, 0, 0, "كتاب جديد عن تاريخ العلوم").unwrap();
+    let second = lines(&first).iter().position(|l| l == "ab cd").unwrap();
+    let (both, _) = replace(&first, 0, second, "وأثرها في حياة الناس").unwrap();
+    let read = textedit::text_lines(&both, 0).unwrap();
+    assert_eq!(read.paragraphs.len(), 1, "{:?}", read.lines);
+    let new = format!("هذا {}", read.paragraphs[0].text);
+    let (after, now, _) = change_paragraph(&both, &new);
+    assert_eq!(texts(&now).join(" "), new, "{now:?}");
+    assert!(now[0].text.starts_with("هذا كتاب"), "{now:?}");
+    let right = read.lines[0].end.0;
+    assert!(
+        now.iter().all(|l| l.rtl && (l.end.0 - right).abs() < 1.0),
+        "{now:?}"
+    );
+    let (_, text) = shown("wrap-arabic.pdf", &after);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(words.join(" "), new);
+}
+
 #[test]
 #[ignore = "needs private files"]
 fn real_files_keep_their_other_lines() {

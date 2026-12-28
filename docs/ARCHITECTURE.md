@@ -482,6 +482,10 @@ itself, with lopdf.
 - **Alignment** (`align.rs`): PDFs don't say it. It's guessed from the lines above and below, the
   box or cell around the line, and the page, and decides what stays in place when a line gets
   longer or shorter.
+- **Paragraphs** (`paragraphs.rs`): PDFs don't have those either. Lines make one when they have the
+  same size and look, are evenly spaced, start level, and each was too full for the next one's first
+  word. List entries, equations, headings and lines with a rule between them stay apart. When in
+  doubt they stay single lines, which can still be edited.
 - **For the UI** (`Document::editable_lines`, `view.rs`): PDFium copies the page alone into a new
   file, which is then read. That has the unsaved changes, works for protected files, and takes the
   same time in big files. Colours come from PDFium, which knows every colour space.
@@ -491,6 +495,13 @@ itself, with lopdf.
   the order the file draws text (PDFium copies and searches in that order). Every other byte is
   kept. The line's alignment decides which side stays; a justified line's spaces are stretched
   again. `LineOutcome` says which font was used and whether the line still fits; `shrink` makes it.
+- **Changing a paragraph** (`LineChange::paragraph`, `reflow.rs`): its lines are joined into one long
+  line, changed as above, then put on lines again. Old lines that still hold the same words aren't
+  touched, other than moving up or down. A paragraph fits if it stays in its column and above the
+  text, rules, box edge or page end below it, which never move.
+- **Words that change lines** (`sent.rs`) keep their glyphs. In files that draw right-to-left text
+  from left to right they're also drawn with their new neighbours, or copying and searching would
+  find them in the wrong order.
 - **Fonts for new words**: the file's own if it has every letter, else the same font from this
   computer, else a bundled one, sized so its letters are as tall as the file's (`heights.rs`).
   `embed.rs` puts in just the glyphs used.
@@ -500,10 +511,11 @@ itself, with lopdf.
   as an incremental update; PDFium opens the result. About 60 ms in a 1,400-page file. The old text
   leaves the file on save (`prune.rs`), so password-protected files can't be edited.
   `Document::check_line` tries a change on the page alone, to tell the user about it first.
-- **In the app**: `EditTextLayer.svelte` outlines a page's lines and shows the editor over the one
-  that's open; `lineBox.ts` places it. The browser can't use the file's font, so the editor shows
+- **In the app**: `EditTextLayer.svelte` outlines a page's paragraphs and other lines (or
+  just lines: `editBy` in the settings) and shows the editor over the open one; `lineBox.ts` places
+  it, and finds the letter that was clicked. The browser can't use the file's font, so the editor shows
   the closest one, as wide as the line; the real result is drawn on saving. `lineEdit.svelte.ts`
-  has the one open line and its questions (missing font, too long, signed document). Each pause in
+  has the one open line or paragraph and its questions (missing font, too long, signed document). Each pause in
   typing runs `check_line`; answers about a font hold for the whole file. Whatever needs the
   document as it will be (saving, closing, undo, Organize, flatten) finishes the open line first.
 - **New fonts** (`fonts.rs`): `refresh` reads only font files added or changed since, so a font

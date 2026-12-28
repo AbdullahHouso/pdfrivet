@@ -40,11 +40,14 @@ const engine = {
 };
 const onPage = (lines: EditableLine[], isSigned = false): EditablePage => ({
   lines,
+  paragraphs: [],
   isSigned,
   isScan: false,
   isProtected: false,
   hasUnreadable: false,
 });
+const settings = { editBy: "paragraph" };
+vi.mock("./settings.svelte", () => ({ settings }));
 vi.mock("./pdf", () => ({
   checkLine: (_doc: number, _page: number, change: LineChange) => engine.check(change),
   changeLine: (_doc: number, _page: number, change: LineChange) => engine.change(change),
@@ -62,9 +65,19 @@ const {
   findLine,
   finishLine,
   lineEditing,
-  openLine,
+  openLine: open,
+  targetsOn,
   typeLine,
 } = await import("./lineEdit.svelte");
+
+/** Opens the target that has `line`'s text. */
+const openLine = (tab: Tab, page: number, line: EditableLine, onerror: () => void) =>
+  open(
+    tab,
+    page,
+    targetsOn(tab, page).find((t) => t.line.text === line.text),
+    onerror,
+  );
 
 const onerror = vi.fn();
 function newTab(page: EditablePage) {
@@ -97,6 +110,7 @@ describe("editing a line", () => {
     expect(engine.change).toHaveBeenCalledExactlyOnceWith({
       line: 1,
       was: "helo",
+      paragraph: false,
       text: "hello",
       font: null,
       shrink: false,
@@ -104,6 +118,26 @@ describe("editing a line", () => {
     expect(tab.history.record).toHaveBeenCalledExactlyOnceWith({ kind: "text", page: 0, snapshot: 7 });
     expect(tab.dirty).toBe(true);
     expect(lineEditing.edit).toBeNull();
+  });
+
+  it("saves a paragraph as one text, or its lines one by one", async () => {
+    const lines = [line("one two"), line("title", 0.05), line("three", 0.12)];
+    const paragraphs = [{ lines: [0, 2], text: "one two three", align: "left" as const }];
+    const tab = newTab({ ...onPage(lines), paragraphs });
+    expect(targetsOn(tab, 0).map((t) => t.line.text)).toEqual(["one two three", "title"]);
+    await open(tab, 0, targetsOn(tab, 0)[0], onerror, 4);
+    expect(lineEditing.edit?.caret).toBe(4);
+    typeLine("one\ntwo three");
+    await confirmLine();
+    expect(engine.change.mock.lastCall?.[0]).toMatchObject({
+      line: 0,
+      was: "one two three",
+      paragraph: true,
+      text: "one\ntwo three",
+    });
+    settings.editBy = "line";
+    expect(targetsOn(tab, 0).map((t) => t.line.text)).toEqual(["one two", "title", "three"]);
+    settings.editBy = "paragraph";
   });
 
   it("changes nothing when cancelled or left as it was", async () => {
