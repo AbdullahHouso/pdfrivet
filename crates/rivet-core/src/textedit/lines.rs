@@ -385,7 +385,7 @@ impl Walk {
 /// A point of a path on the page, and whether a straight line leads to it.
 type PathPoint = ((f32, f32), bool);
 
-fn apply(m: Matrix, (x, y): (f32, f32)) -> (f32, f32) {
+pub(super) fn apply(m: Matrix, (x, y): (f32, f32)) -> (f32, f32) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
@@ -469,7 +469,7 @@ fn show(
 
 /// Letters stored in their joined shapes, and ligatures, as plain letters.
 /// (Not everything that has a plainer form: "²" isn't "2".)
-fn plain_letters(text: &str) -> String {
+pub(super) fn plain_letters(text: &str) -> String {
     let joined = |c: char| matches!(c, '\u{FB00}'..='\u{FB4F}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFE}');
     if !text.chars().any(joined) {
         return text.nfc().collect();
@@ -503,6 +503,12 @@ pub(super) struct Piece {
     /// None for a space the file only leaves room for.
     pub glyphs: Vec<usize>,
     pub script: Script,
+    /// Where it starts and ends along the line. Spaces reach from one word to
+    /// the next.
+    pub from: f32,
+    pub to: f32,
+    /// Its place among the pieces, seen from left to right.
+    pub seat: usize,
 }
 
 /// Glyphs next to each other on one baseline (and small ones beside them).
@@ -562,6 +568,8 @@ struct Row {
     part: usize,
     place: Place,
     glyphs: Vec<Placed>,
+    /// The baselines its glyphs are on, all nearly the same.
+    baselines: Vec<f32>,
 }
 
 impl Row {
@@ -617,18 +625,30 @@ pub(super) fn lines(walk: &Walk) -> Vec<Line> {
             size: g.size,
         };
         let glyph = (along(g.start), along(g.end), i);
-        // New text usually continues the latest row.
-        let found = rows.iter_mut().rev().find(|r| {
-            r.part == show.part
-                && r.place.same_way(&place)
-                && (r.place.across - place.across).abs() < 0.25 * r.place.size.min(g.size)
-        });
+        // New text usually continues the latest row. One with text on exactly
+        // this baseline goes first: columns' lines can be almost level.
+        let beside = |r: &Row| r.part == show.part && r.place.same_way(&place);
+        let level = |r: &Row| {
+            let on = |b: &f32| (b - place.across).abs() < 0.01 * g.size;
+            r.baselines.iter().any(on)
+        };
+        let near =
+            |r: &Row| (r.place.across - place.across).abs() < 0.25 * r.place.size.min(g.size);
+        let latest = |fits: &dyn Fn(&Row) -> bool| rows.iter().rposition(|r| beside(r) && fits(r));
+        let found = latest(&level).or_else(|| latest(&near));
         match found {
-            Some(row) => row.glyphs.push(glyph),
+            Some(row) => {
+                let row = &mut rows[row];
+                row.glyphs.push(glyph);
+                if !level(row) {
+                    row.baselines.push(place.across);
+                }
+            }
             None => rows.push(Row {
                 part: show.part,
                 place,
                 glyphs: vec![glyph],
+                baselines: vec![place.across],
             }),
         }
     }
@@ -640,11 +660,13 @@ pub(super) fn lines(walk: &Walk) -> Vec<Line> {
         let Row { part, place, .. } = row;
         let mut current: Vec<Placed> = Vec::new();
         let mut right = f32::MIN;
+        let mut before = 0.0f32;
         let mut cut = |glyphs| {
             let row = Row {
                 part,
                 place,
                 glyphs,
+                baselines: Vec::new(),
             };
             split.extend(row.settle(walk));
         };
@@ -662,15 +684,16 @@ pub(super) fn lines(walk: &Walk) -> Vec<Line> {
                 current.push(glyph);
                 continue;
             }
-            let gap = glyph.0 - right;
+            // (A row can have text of several sizes.)
+            let size = walk.glyphs[glyph.2].size;
+            let gap = (glyph.0 - right) / size.max(before);
             let ruled = || rules.iter().any(|&x| x >= right && x <= glyph.0);
-            if right > f32::MIN
-                && (gap > COLUMN_GAP * place.size || gap > RULED_GAP * place.size && ruled())
-            {
+            if right > f32::MIN && (gap > COLUMN_GAP || gap > RULED_GAP && ruled()) {
                 cut(std::mem::take(&mut current));
                 right = f32::MIN;
             }
             right = right.max(glyph.1);
+            before = size;
             current.push(glyph);
         }
         cut(current);
@@ -829,6 +852,9 @@ fn line(walk: &Walk, row: &Row) -> Line {
                 text: " ".to_owned(),
                 glyphs: Vec::new(),
                 script: Script::Normal,
+                from: right,
+                to: g.0,
+                seat: 0,
             });
         }
         let script = script_of(g.2);
@@ -836,6 +862,9 @@ fn line(walk: &Walk, row: &Row) -> Line {
             text: glyph.text.chars().map(|c| as_script(c, script)).collect(),
             glyphs: vec![g.2],
             script,
+            from: g.0,
+            to: g.1,
+            seat: 0,
         };
         for mark in marks.remove(&g.2).unwrap_or_default() {
             piece.text.push_str(&walk.glyphs[mark].text);
@@ -844,6 +873,7 @@ fn line(walk: &Walk, row: &Row) -> Line {
         pieces.push(piece);
         right = right.max(g.1);
     }
+    seat(&mut pieces);
     let shown: String = pieces.iter().map(|p| p.text.as_str()).collect();
     let rtl = direction::is_rtl_text(&shown);
     let mut pieces = reading_order(pieces, rtl);
@@ -864,6 +894,32 @@ fn line(walk: &Walk, row: &Row) -> Line {
         rtl,
         place: row.place,
         align: LineAlign::default(),
+    }
+}
+
+/// Numbers the pieces as they're seen from left to right, and stretches spaces
+/// over the whole gap between the words beside them.
+fn seat(pieces: &mut [Piece]) {
+    let blank = |p: &Piece| !p.text.is_empty() && p.text.trim().is_empty();
+    let mut right = f32::MIN;
+    let mut at = 0;
+    while at < pieces.len() {
+        let gap = pieces[at..].iter().take_while(|p| blank(p)).count();
+        if gap == 0 {
+            right = right.max(pieces[at].to);
+            pieces[at].seat = at;
+            at += 1;
+            continue;
+        }
+        let next = pieces.get(at + gap).map(|p| p.from);
+        let to = next.unwrap_or(pieces[at + gap - 1].to).max(right);
+        let from = if at == 0 { pieces[0].from } else { right };
+        for i in 0..gap {
+            let end = |i: usize| from + (to - from) * i as f32 / gap as f32;
+            let piece = &mut pieces[at + i];
+            (piece.from, piece.to, piece.seat) = (end(i), end(i + 1), at + i);
+        }
+        at += gap;
     }
 }
 
@@ -913,7 +969,7 @@ fn reading_order(pieces: Vec<Piece>, rtl: bool) -> Vec<Piece> {
 
 const BRACKETS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('«', '»')];
 
-fn mirror(c: char) -> char {
+pub(super) fn mirror(c: char) -> char {
     for (open, close) in BRACKETS {
         if c == open {
             return close;
@@ -952,6 +1008,9 @@ mod tests {
             text,
             glyphs: Vec::new(),
             script: Script::Normal,
+            from: 0.0,
+            to: 0.0,
+            seat: 0,
         };
         let ordered = reading_order(pieces.map(piece).collect(), rtl);
         ordered.iter().map(|p| p.text.as_str()).collect()

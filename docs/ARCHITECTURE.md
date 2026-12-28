@@ -467,7 +467,7 @@ Rust types marked `#[derive(TS)]` are exported to `app/src/lib/bindings/` when
 
 ## Editing text that is already on a page
 
-Not in the app yet: `rivet-cli text-lines`, `edit-line` and `render --lines` try it out.
+Not in the app's UI yet: `rivet-cli text-lines`, `edit-line` and `render --lines` try it out.
 PDFium writes pages back lossily and doesn't shape text, so `textedit/` edits the page's content
 itself, with lopdf.
 
@@ -485,7 +485,18 @@ itself, with lopdf.
 - **For the UI** (`Document::editable_lines`, `view.rs`): PDFium copies the page alone into a new
   file, which is then read. That has the unsaved changes, works for protected files, and takes the
   same time in big files. Colours come from PDFium, which knows every colour space.
-- **Replacing** (`textedit::replace_line`): the operators of the old line only move the pen; the new
-  text goes before the first of them; every other byte is kept. A group other pages draw too is
-  copied first, so only this page changes. New text uses the file's font if it has every letter,
-  else the same font from this computer, else a bundled one (`embed.rs` embeds just the glyphs).
+- **Changing** (`edit.rs`): only the words that changed (`words.rs` compares old and new, whole
+  words, as Arabic letters depend on their neighbours). Words that stay keep their glyphs, in their
+  own operators, and only move; words that go just move the pen; new ones are written in between, in
+  the order the file draws text (PDFium copies and searches in that order). Every other byte is
+  kept. The line's alignment decides which side stays; a justified line's spaces are stretched
+  again. `LineOutcome` says which font was used and whether the line still fits; `shrink` makes it.
+- **Fonts for new words**: the file's own if it has every letter, else the same font from this
+  computer, else a bundled one, sized so its letters are as tall as the file's (`heights.rs`).
+  `embed.rs` puts in just the glyphs used.
+- **Groups** (form XObjects) are always changed in a copy that only this page draws (`parts.rs`).
+- **In the open document** (`Document::change_line`): PDFium writes the document, which is also the
+  undo snapshot; `excerpt.rs` reads just that page's objects from it and adds the change at the end
+  as an incremental update; PDFium opens the result. About 60 ms in a 1,400-page file. The old text
+  leaves the file on save (`prune.rs`), so password-protected files can't be edited.
+  `Document::check_line` tries a change on the page alone, to tell the user about it first.

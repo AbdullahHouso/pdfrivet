@@ -1282,6 +1282,10 @@ fn redaction_removes_text_from_the_file() {
         streams.contains(&hex("Rivet test page 2 of 2")),
         "other pages keep their text"
     );
+    // Nor does a later save of the still open document bring it back.
+    let again = dir.join("again.pdf");
+    doc.save(&again).unwrap();
+    assert!(!all_stream_text(&again).contains(&hex("test page 1 of 2")));
     let reopened = pdf().open(&saved, None).unwrap();
     assert!(
         reopened

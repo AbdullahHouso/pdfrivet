@@ -315,6 +315,7 @@ impl Document {
 }
 
 /// A whole document at one moment, for undoing changes to its pages.
+#[derive(Clone)]
 pub struct Snapshot {
     pub(crate) bytes: Arc<Vec<u8>>,
     deleted_on: BTreeSet<u32>,
@@ -325,6 +326,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The same moment with other bytes: a change made to the file itself.
+    pub(crate) fn with_bytes(&self, bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: Arc::new(bytes),
+            ..self.clone()
+        }
+    }
+
     /// About how much memory it takes.
     pub fn size(&self) -> usize {
         self.bytes.len()

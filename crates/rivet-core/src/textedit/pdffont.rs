@@ -4,9 +4,12 @@
 use std::collections::{HashMap, HashSet};
 
 use super::content::Operand;
+use super::heights::Program;
 use lopdf::{Dictionary, Document, Object};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId};
+
+use crate::fonts::LoadedFont;
 
 /// Stands for a letter (or letters) the file draws without saying which.
 pub(super) const UNREADABLE: &str = "\u{FFFD}";
@@ -30,6 +33,8 @@ pub(super) struct PageFont {
     text: HashMap<u32, String>,
     /// Codes known to have a glyph with a shape, when that could be checked.
     drawn: Option<HashSet<u32>>,
+    /// The font itself, when its glyphs can be looked up.
+    program: Option<Program>,
 }
 
 /// A font's name taken apart.
@@ -155,19 +160,20 @@ impl PageFont {
         // Some programs write "unknown" for shapes they can't name (ligatures).
         text.retain(|_, t| !t.is_empty() && !t.contains(['\u{FFFD}', '\0']));
 
-        let program = descriptor.as_ref().and_then(|d| {
+        let stored = descriptor.as_ref().and_then(|d| {
             [b"FontFile2".as_slice(), b"FontFile3", b"FontFile"]
                 .into_iter()
                 .find_map(|key| get(d, key))
         });
         let drawn = (composite && cids.is_none() && name_of(&inner, b"Subtype") == b"CIDFontType2")
-            .then(|| match (&program, get(&inner, b"CIDToGIDMap")) {
+            .then(|| match (&stored, get(&inner, b"CIDToGIDMap")) {
                 (_, Some(Object::Stream(_))) => None,
                 (Some(Object::Stream(s)), _) => drawn_glyphs(&s.get_plain_content().ok()?),
                 _ => None,
             })
             .flatten();
 
+        let program = Program::read(doc, dict, &inner, cids.is_none());
         // Files get these wrong often enough to keep them within reason.
         let reach = |key: &[u8], usual: f32, least: f32, most: f32| {
             let found = number(descriptor.as_ref(), key).map_or(0.0, |n| n.abs() / 1000.0);
@@ -188,6 +194,7 @@ impl PageFont {
             default_width,
             text,
             drawn,
+            program,
         })
     }
 
@@ -208,6 +215,14 @@ impl PageFont {
             (None, _) if self.width(code) == 0.0 => "",
             (None, _) => UNREADABLE,
         }
+    }
+
+    /// How much bigger `other` has to be written for `text` to look as tall as
+    /// this font's letters. 1 if that can't be told.
+    pub fn size_match(&self, other: &LoadedFont, text: &str) -> f32 {
+        let program = self.program.as_ref();
+        let found = program.and_then(|p| p.size_match(&self.text, other, text));
+        found.unwrap_or(1.0).clamp(0.6, 1.6)
     }
 
     /// The codes that write `text` in this font, if it certainly has a glyph

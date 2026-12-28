@@ -1,14 +1,16 @@
 //! A page's lines as the UI needs them: placed on the page as it's shown, with
-//! the colours PDFium draws them in.
+//! the colours PDFium draws them in; and changing them in the open document.
+
+#![allow(unsafe_code)]
 
 use pdfium_render::prelude::*;
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::{LineAlign, LineFont, PageLines, Script, TextLine};
+use super::{LineAlign, LineChange, LineFont, LineOutcome, PageLines, Script, TextLine};
 use crate::geometry::{Affine, PageGeometry};
 use crate::text::TextPage;
-use crate::{Color, Document, PagePoint, Result};
+use crate::{Color, Document, Error, ErrorCode, PagePoint, Result, Snapshot};
 
 /// The text of a page that can be edited.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -20,6 +22,8 @@ pub struct EditablePage {
     pub has_unreadable: bool,
     /// The page is a picture, perhaps with invisible text over it: a scan.
     pub is_scan: bool,
+    /// The document is digitally signed: any change breaks the signature.
+    pub is_signed: bool,
 }
 
 /// A line of text; its place in [`EditablePage::lines`] is its number.
@@ -63,13 +67,7 @@ impl Document {
     /// The lines of text on a page that can be edited, as the page is now.
     pub fn editable_lines(&self, index: u32) -> Result<EditablePage> {
         let page = self.load_page(index)?;
-        // The page alone: reading a whole big file again takes too long, and
-        // this has the changes that aren't saved yet.
-        let mut alone = self.pdfium.create_new_pdf()?;
-        alone
-            .pages_mut()
-            .copy_page_from_document(&self.inner, index as PdfPageIndex, 0)?;
-        let read = super::text_lines(&alone.save_to_bytes()?, 0)?;
+        let read = super::text_lines(&self.page_alone(index)?, 0)?;
 
         let place = PageGeometry::new(&page)
             .as_ref()
@@ -83,6 +81,7 @@ impl Document {
         } = read;
         Ok(EditablePage {
             has_unreadable: !skipped.is_empty(),
+            is_signed: self.is_signed(),
             is_scan: lines.is_empty() && pictures > 0 && skipped.is_empty(),
             lines: match place {
                 Some(place) => lines
@@ -92,6 +91,61 @@ impl Document {
                 None => Vec::new(),
             },
         })
+    }
+
+    /// A file with one page as it is now: reading a whole big file again takes
+    /// too long, and this has the changes that aren't saved yet.
+    fn page_alone(&self, index: u32) -> Result<Vec<u8>> {
+        self.check_index(index)?;
+        let mut alone = self.pdfium.create_new_pdf()?;
+        alone
+            .pages_mut()
+            .copy_page_from_document(&self.inner, index as PdfPageIndex, 0)?;
+        Ok(alone.save_to_bytes()?)
+    }
+
+    fn is_signed(&self) -> bool {
+        let bindings = self.pdfium.bindings();
+        let handle = bindings.get_handle_from_document(&self.inner);
+        // SAFETY: `handle` is this live document's; we're on the PDFium thread.
+        unsafe { bindings.FPDF_GetSignatureCount(handle) > 0 }
+    }
+
+    /// What [`Document::change_line`] would do, without doing it: to tell
+    /// about another font, or a line that doesn't fit, before it happens.
+    pub fn check_line(&self, index: u32, change: &LineChange) -> Result<LineOutcome> {
+        self.check_can_edit_text()?;
+        let (_, outcome) = super::append_change(&self.page_alone(index)?, 0, change)?;
+        Ok(outcome)
+    }
+
+    /// Gives a line of a page (as [`Document::editable_lines`] numbers them)
+    /// new text. Returns the state before, for undo, with what was done. If it
+    /// fails, the document is as it was.
+    pub fn change_line(
+        &mut self,
+        index: u32,
+        change: &LineChange,
+    ) -> Result<(Snapshot, LineOutcome)> {
+        self.check_can_edit_text()?;
+        self.check_index(index)?;
+        let before = self.snapshot()?;
+        let (bytes, outcome) = super::append_change(&before.bytes, index, change)?;
+        // The old text goes from the file on the next save.
+        self.restore(before.with_bytes(bytes))?;
+        self.needs_prune.set(true);
+        Ok((before, outcome))
+    }
+
+    fn check_can_edit_text(&self) -> Result<()> {
+        if self.rights().encrypted {
+            // (The old text couldn't be removed from the file: see prune.rs.)
+            return Err(Error::new(
+                ErrorCode::EditProtected,
+                "password-protected PDF",
+            ));
+        }
+        Ok(())
     }
 }
 

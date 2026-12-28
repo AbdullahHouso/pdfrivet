@@ -26,6 +26,7 @@ use crate::{
     cache::{Key, RenderCache},
     metadata::{DocProperties, Metadata},
     print::PrintSettings,
+    textedit::{LineChange, LineOutcome},
 };
 
 /// Identifies an open document inside an [`Engine`].
@@ -403,6 +404,36 @@ impl Engine {
         self.task(move |w| w.doc(doc)?.editable_lines(page))
     }
 
+    /// What [`Engine::change_line`] would do, without doing it.
+    pub fn check_line(&self, doc: DocId, page: u32, change: LineChange) -> Result<LineOutcome> {
+        self.task(move |w| w.doc(doc)?.check_line(page, &change))
+    }
+
+    /// Gives a line of text on a page new text (see [`Document::change_line`]).
+    /// Returns the state before, for undo (see [`Engine::swap_page_snapshot`]).
+    pub fn change_line(
+        &self,
+        doc: DocId,
+        page: u32,
+        change: LineChange,
+    ) -> Result<(SnapshotId, LineOutcome)> {
+        self.task(move |w| {
+            let (before, outcome) = w.doc_mut(doc)?.change_line(page, &change)?;
+            w.cache.remove_page(doc, page);
+            Ok((w.keep_snapshot(doc, before), outcome))
+        })
+    }
+
+    /// Like [`Engine::swap_snapshot`], for a change to one page only: the
+    /// others keep their renders.
+    pub fn swap_page_snapshot(&self, doc: DocId, page: u32, id: SnapshotId) -> Result<SnapshotId> {
+        self.task(move |w| {
+            let now = w.swap_snapshot(doc, id)?;
+            w.cache.remove_page(doc, page);
+            Ok(now)
+        })
+    }
+
     /// The document with all its changes, as saving would write it.
     pub fn final_bytes(&self, doc: DocId) -> Result<Vec<u8>> {
         self.task(move |w| w.doc_mut(doc)?.final_bytes().map(|(bytes, _)| bytes))
@@ -593,21 +624,9 @@ impl Engine {
     /// and keeps the state it replaces instead (returned, for going back again).
     pub fn swap_snapshot(&self, doc: DocId, id: SnapshotId) -> Result<(SnapshotId, DocInfo)> {
         self.task(move |w| {
-            let (owner, snapshot) = w
-                .snapshots
-                .take(id)
-                .ok_or_else(|| Error::new(ErrorCode::UndoUnavailable, format!("snapshot {id}")))?;
-            if owner != doc {
-                return Err(Error::new(
-                    ErrorCode::Internal,
-                    "snapshot of another document",
-                ));
-            }
-            let target = w.doc_mut(doc)?;
-            let now = target.snapshot()?;
-            target.restore(snapshot)?;
+            let now = w.swap_snapshot(doc, id)?;
             w.structure_changed(doc);
-            Ok((w.keep_snapshot(doc, now), w.doc(doc)?.info()?))
+            Ok((now, w.doc(doc)?.info()?))
         })
     }
 
@@ -724,6 +743,24 @@ impl Worker {
 
     fn keep_snapshot(&mut self, doc: DocId, snapshot: Snapshot) -> SnapshotId {
         self.snapshots.add(doc, snapshot)
+    }
+
+    /// Puts a document back to a kept state; keeps the one it replaces instead.
+    fn swap_snapshot(&mut self, doc: DocId, id: SnapshotId) -> Result<SnapshotId> {
+        let (owner, snapshot) = self
+            .snapshots
+            .take(id)
+            .ok_or_else(|| Error::new(ErrorCode::UndoUnavailable, format!("snapshot {id}")))?;
+        if owner != doc {
+            return Err(Error::new(
+                ErrorCode::Internal,
+                "snapshot of another document",
+            ));
+        }
+        let target = self.doc_mut(doc)?;
+        let now = target.snapshot()?;
+        target.restore(snapshot)?;
+        Ok(self.keep_snapshot(doc, now))
     }
 
     /// Pages moved, appeared or went: every render of the document is stale.

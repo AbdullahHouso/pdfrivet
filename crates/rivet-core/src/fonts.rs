@@ -173,6 +173,11 @@ fn bundled(family: &str, bold: bool) -> Option<LoadedFont> {
 
 const BUNDLED: [&str; 2] = ["Rubik", "Amiri"];
 
+/// The bundled family of this name, if it's one of them.
+pub(crate) fn bundled_family(name: &str) -> Option<&'static str> {
+    BUNDLED.into_iter().find(|b| b.eq_ignore_ascii_case(name))
+}
+
 /// One face of an installed font.
 struct SystemFace {
     family: String,

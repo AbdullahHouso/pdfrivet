@@ -3,4 +3,4 @@
 /**
  * The font new text was written in.
  */
-export type NewFont = { "kind": "original" } | { "kind": "installed", family: string, } | { "kind": "substitute", family: string, embeddingForbidden: boolean, };
+export type NewFont = { "kind": "original" } | { "kind": "installed", family: string, } | { "kind": "chosen", family: string, } | { "kind": "substitute", family: string, embeddingForbidden: boolean, };

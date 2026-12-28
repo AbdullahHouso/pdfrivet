@@ -48,9 +48,12 @@ enum Command {
     EditLine {
         file: PathBuf,
         page: u32,
-        line: usize,
+        line: u32,
         text: String,
         output: PathBuf,
+        /// Make the line smaller if it doesn't fit.
+        #[arg(long)]
+        shrink: bool,
     },
 }
 
@@ -104,12 +107,19 @@ fn main() -> Result<()> {
             line,
             text,
             output,
+            shrink,
         } => {
             let line = line.checked_sub(1).context("lines are numbered from 1")?;
-            let (bytes, font) =
-                textedit::replace_line(&std::fs::read(file)?, page_index(page)?, line, &text)?;
+            let change = textedit::LineChange {
+                line,
+                text,
+                shrink,
+                ..Default::default()
+            };
+            let (bytes, outcome) =
+                textedit::replace_line(&std::fs::read(file)?, page_index(page)?, &change)?;
             std::fs::write(&output, bytes)?;
-            println!("Wrote {} (font: {font:?})", output.display());
+            println!("Wrote {} ({outcome:?})", output.display());
         }
         Command::Info { file } => {
             let info = pdf.open(&file, None)?.info()?;

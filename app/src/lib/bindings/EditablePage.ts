@@ -12,4 +12,8 @@ hasUnreadable: boolean,
 /**
  * The page is a picture, perhaps with invisible text over it: a scan.
  */
-isScan: boolean, };
+isScan: boolean, 
+/**
+ * The document is digitally signed: any change breaks the signature.
+ */
+isSigned: boolean, };

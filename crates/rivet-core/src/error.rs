@@ -31,6 +31,14 @@ pub enum ErrorCode {
     ReadOnlyAnnotation,
     /// Redaction isn't possible in password-protected PDFs yet.
     RedactProtected,
+    /// Changing text isn't possible in password-protected PDFs yet.
+    EditProtected,
+    /// A changed word has a letter the file draws without saying which it is.
+    UnreadableLetter,
+    /// No font here has a letter of the new text.
+    NoFontForLetter,
+    /// The chosen font's maker doesn't allow putting it in documents.
+    FontNotEmbeddable,
     DocumentNotOpen,
     /// The document's author doesn't allow changing its pages (moving,
     /// deleting, inserting, rotating, taking them out into other files).

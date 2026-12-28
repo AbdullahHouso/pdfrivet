@@ -816,13 +816,11 @@ impl Document {
         let (bytes, saved_at) = self.final_bytes()?;
         write_atomically(path, &bytes)?;
         // The saved bytes now hold every change, so reopening is safe again.
-        // Redacted leftovers aren't in the saved file; later saves needn't prune
-        // for them. (Deleted annotations are left out of every save until undone.)
+        // (PDFium still has what was removed, so later saves clean up again
+        // until the document is reopened.)
         if saved_at.is_some() {
             self.saved_at = saved_at;
         }
-        self.needs_prune.set(false);
-        self.redacted.borrow_mut().clear();
         if let Source::Memory(_) = self.source {
             self.source = Source::Memory(Arc::new(bytes));
             self.unsaved_changes.set(false);
@@ -849,8 +847,7 @@ impl Document {
                     self.password.as_deref(),
                 )
             {
-                self.inner = fresh;
-                self.pages_loaded.set(0);
+                self.reopened(fresh);
             }
         }
         Ok(())
@@ -977,9 +974,17 @@ impl Document {
         if fresh.pages().len() != self.inner.pages().len() {
             return Err(Error::new(ErrorCode::Io, "the file changed on disk"));
         }
+        self.reopened(fresh);
+        Ok(())
+    }
+
+    /// Goes on with the document as it was last saved (or opened): what was
+    /// removed before that isn't in it.
+    fn reopened(&mut self, fresh: PdfDocument<'static>) {
         self.inner = fresh;
         self.pages_loaded.set(0);
-        Ok(())
+        self.needs_prune.set(false);
+        self.redacted.borrow_mut().clear();
     }
 
     /// Prints pages with the given settings. `printer_settings` are driver

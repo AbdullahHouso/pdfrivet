@@ -3,17 +3,15 @@
 //! other programs, artwork, pages placed on pages.
 //!
 //! A group can be drawn from many places. Changing its text on one page must
-//! not change the others, so a shared group is copied first.
+//! not change the others, so the page gets a changed copy of the group.
 
 use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use super::content::{self, Op, Operand};
+use super::edit::name;
 use super::pdffont::PageFont;
-use super::{invalid, name};
-use crate::hiddentext::add_to_resources;
-use crate::{Error, ErrorCode, Result};
 
 pub(super) type Fonts = HashMap<Vec<u8>, std::result::Result<PageFont, &'static str>>;
 
@@ -138,65 +136,56 @@ fn fonts(doc: &Document, resources: Option<&Dictionary>) -> Fonts {
 }
 
 /// Gives `parts[part]` the content `content`, with `fonts` added to its
-/// resources, for the page alone: what other pages share stays as it is.
+/// resources, for the page alone: what other pages share stays as it is. (What
+/// nothing uses any more is left for a later clean-up of the file.)
 pub(super) fn store(
     doc: &mut Document,
     parts: &[Part],
     mut part: usize,
     mut content: Vec<u8>,
     fonts: Vec<(String, ObjectId)>,
-) -> Result<()> {
-    let broken = || {
-        Error::new(
-            ErrorCode::InvalidPdf,
-            "the page's resources can't be changed",
-        )
-    };
-    let uses = references(doc);
+) {
     let mut kind: &[u8] = b"Font";
     let mut added = fonts;
+    let mut replaced: Option<Vec<u8>> = None;
     loop {
+        // Its own resources: the dictionaries may be shared with other pages.
+        let mut resources = inherited(doc, parts, part).cloned().unwrap_or_default();
+        let mut entries = match resources.get_deref(kind, doc) {
+            Ok(Object::Dictionary(entries)) => entries.clone(),
+            _ => Dictionary::new(),
+        };
+        for (name, object) in added {
+            entries.set(name.as_bytes(), object);
+        }
+        // The old group would keep the old text in the file.
+        if let Some(old) = replaced.take()
+            && !content::parse(&content).iter().any(|op| draws(op, &old))
+        {
+            entries.remove(&old);
+        }
+        resources.set(kind, entries);
+
         let Some((parent, op)) = parts[part].parent else {
-            let page = parts[part].id;
-            for (name, object) in &added {
-                add_to_resources(doc, page, kind, name, *object).ok_or_else(broken)?;
-            }
             let mut stream = Stream::new(Dictionary::new(), content);
             let _ = stream.compress(); // Left as it is when it doesn't get smaller.
             let stream = doc.add_object(stream);
-            doc.get_dictionary_mut(page)
-                .map_err(invalid)?
-                .set("Contents", stream);
-            return Ok(());
+            if let Ok(page) = doc.get_dictionary_mut(parts[part].id) {
+                page.set("Contents", stream);
+                page.set("Resources", resources);
+            }
+            return;
         };
 
-        let own = only_here(doc, parts, part, &uses);
-        let mut stream = doc
-            .get_object(parts[part].id)
-            .and_then(Object::as_stream)
-            .map_err(invalid)?
-            .clone();
+        let group = doc.get_object(parts[part].id).and_then(Object::as_stream);
+        let mut stream = group.expect("it was read").clone();
         stream.set_plain_content(content);
         let _ = stream.compress();
-        if stream.dict.get(b"Resources").is_err()
-            && let Some(found) = inherited(doc, parts, parent)
-        {
-            stream.dict.set("Resources", found.clone());
-        }
-        let id = if own {
-            doc.set_object(parts[part].id, stream);
-            parts[part].id
-        } else {
-            doc.add_object(stream)
-        };
-        for (name, object) in &added {
-            add_to_resources(doc, id, kind, name, *object).ok_or_else(broken)?;
-        }
-        if own {
-            return Ok(());
-        }
+        stream.dict.set("Resources", resources);
+        let id = doc.add_object(stream);
 
         // What draws the group has to draw the copy instead.
+        let above = &parts[parent];
         let taken: HashSet<Vec<u8>> = inherited(doc, parts, parent)
             .and_then(|r| r.get_deref(b"XObject", doc).ok()?.as_dict().ok())
             .map(|d| d.iter().map(|(name, _)| name.clone()).collect())
@@ -205,62 +194,20 @@ pub(super) fn store(
             .map(|i| format!("RivetX{i}"))
             .find(|n| !taken.contains(n.as_bytes()))
             .expect("endless");
-        let above = &parts[parent];
         content = above.content.clone();
         let call = format!("\n{} Do", name(copy.as_bytes()));
-        content.splice(above.ops[op].range.clone(), call.into_bytes());
+        let op = &above.ops[op];
+        content.splice(op.range.clone(), call.into_bytes());
+        if let Some(Operand::Name(old)) = op.args.first() {
+            replaced = Some(old.clone());
+        }
         added = vec![(copy, id)];
         kind = b"XObject";
         part = parent;
     }
 }
 
-/// How many times each object is pointed to.
-fn references(doc: &Document) -> HashMap<ObjectId, usize> {
-    fn count(object: &Object, uses: &mut HashMap<ObjectId, usize>) {
-        match object {
-            Object::Reference(id) => *uses.entry(*id).or_default() += 1,
-            Object::Array(items) => items.iter().for_each(|o| count(o, uses)),
-            Object::Dictionary(dict) => dict.iter().for_each(|(_, o)| count(o, uses)),
-            Object::Stream(stream) => stream.dict.iter().for_each(|(_, o)| count(o, uses)),
-            _ => {}
-        }
-    }
-    let mut uses = HashMap::new();
-    doc.objects.values().for_each(|o| count(o, &mut uses));
-    uses
-}
-
-/// Whether the group `parts[part]` is drawn once in the whole file, so it can
-/// be changed where it is.
-fn only_here(doc: &Document, parts: &[Part], part: usize, uses: &HashMap<ObjectId, usize>) -> bool {
-    let Some((parent, op)) = parts[part].parent else {
-        return true;
-    };
-    let above = &parts[parent];
-    let call = &above.ops[op];
-    let once = |id: ObjectId| uses.get(&id) == Some(&1);
-    let calls = above
-        .ops
-        .iter()
-        .filter(|o| o.name == b"Do" && o.args == call.args)
-        .count();
-    // The dictionaries on the way to it may be shared with other pages.
-    let private = || {
-        let holder = dictionary(doc, above.id)?;
-        let resources = holder.get(b"Resources").ok()?;
-        let groups = holder
-            .get_deref(b"Resources", doc)
-            .ok()?
-            .as_dict()
-            .ok()?
-            .get(b"XObject")
-            .ok()?;
-        let own = |o: &Object| o.as_reference().map_or(true, once);
-        Some(own(resources) && own(groups))
-    };
-    calls == 1
-        && once(parts[part].id)
-        && private().unwrap_or(false)
-        && only_here(doc, parts, parent, uses)
+/// Whether `op` draws the picture or group `name`.
+fn draws(op: &Op, name: &[u8]) -> bool {
+    op.name == b"Do" && matches!(op.args.first(), Some(Operand::Name(n)) if n == name)
 }

@@ -4,8 +4,23 @@ mod common;
 
 use common::{fixture, page_text, pdf, serial, temp_dir};
 use lopdf::{Dictionary, Document, Object, Stream, dictionary};
-use rivet_core::textedit::{self, LineAlign, NewFont, PageLines, Script, TextLine};
-use rivet_core::{Color, RenderedPage, Rotation};
+use rivet_core::textedit::{self, LineAlign, LineChange, NewFont, PageLines, Script, TextLine};
+use rivet_core::{Color, ErrorCode, RenderedPage, Rotation, TextFont};
+
+fn replace(
+    bytes: &[u8],
+    page: u32,
+    line: usize,
+    text: &str,
+) -> rivet_core::Result<(Vec<u8>, NewFont)> {
+    let change = LineChange {
+        line: line as u32,
+        text: text.to_owned(),
+        ..Default::default()
+    };
+    let (after, outcome) = textedit::replace_line(bytes, page, &change)?;
+    Ok((after, outcome.font))
+}
 
 fn lines(bytes: &[u8]) -> Vec<String> {
     lines_of(bytes, 0)
@@ -58,7 +73,7 @@ fn changes_a_line_in_its_own_font() {
     assert_eq!(line.font.family.as_deref(), Some("Libertinus Serif"));
 
     let new = "The lazy dog jumps over the quick fox.";
-    let (after, font) = textedit::replace_line(&before, 0, 1, new).unwrap();
+    let (after, font) = replace(&before, 0, 1, new).unwrap();
     assert_eq!(font, NewFont::Original);
     assert_eq!(lines(&after)[1], new);
 
@@ -82,7 +97,7 @@ fn writes_arabic_and_can_change_it_again() {
     assert!(line.rtl);
 
     let new = "سلام، هذا سطر معدّل رقم 77 في PDF.";
-    let (once, font) = textedit::replace_line(&before, 0, 1, new).unwrap();
+    let (once, font) = replace(&before, 0, 1, new).unwrap();
     assert_ne!(font, NewFont::Original);
     let edited = textedit::text_lines(&once, 0).unwrap().lines[1].clone();
     assert_eq!(edited.text, new);
@@ -95,7 +110,7 @@ fn writes_arabic_and_can_change_it_again() {
     assert!(text.contains("سطر"), "{text}");
     assert_only_line_changed(&a, &b, &line);
 
-    let (twice, _) = textedit::replace_line(&once, 0, 1, "مرة ثانية").unwrap();
+    let (twice, _) = replace(&once, 0, 1, "مرة ثانية").unwrap();
     assert_eq!(lines(&twice)[1], "مرة ثانية");
     let (c, text) = shown("arabic-twice.pdf", &twice);
     assert!(!text.contains("سطر"), "{text}");
@@ -106,7 +121,7 @@ fn writes_arabic_and_can_change_it_again() {
 fn removes_a_line_from_the_file_itself() {
     let _serial = serial();
     let before = std::fs::read(fixture("basic.pdf")).unwrap();
-    let (after, _) = textedit::replace_line(&before, 0, 1, "").unwrap();
+    let (after, _) = replace(&before, 0, 1, "").unwrap();
     assert_eq!(lines(&after).len(), lines(&before).len() - 1);
     // Nothing left behind in any stream of the file: every one that draws the
     // old line's first glyphs is gone.
@@ -179,7 +194,7 @@ fn text_after_the_line_stays_in_place() {
     // Once in the same font, once in another (Arabic has to be embedded).
     for (n, new) in ["Changed", "نص عربي"].into_iter().enumerate() {
         for at in 0..old.len() {
-            let (after, _) = textedit::replace_line(&before, 0, at, new).unwrap();
+            let (after, _) = replace(&before, 0, at, new).unwrap();
             let now = read(&after).lines;
             assert_eq!(now.len(), old.len(), "line {at}");
             for (i, (a, b)) in old.iter().zip(&now).enumerate() {
@@ -206,7 +221,7 @@ fn text_after_the_line_stays_in_place() {
 #[test]
 fn says_when_no_font_has_a_character() {
     let before = page_with("BT /F1 10 Tf 20 200 Td (Hello) Tj ET");
-    let error = textedit::replace_line(&before, 0, 0, "Hello \u{12000}").unwrap_err();
+    let error = replace(&before, 0, 0, "Hello \u{12000}").unwrap_err();
     assert!(error.detail.contains("no font"), "{error}");
 }
 
@@ -218,7 +233,7 @@ fn follows_and_drops_actual_text() {
         "BT /F1 10 Tf 20 200 Td (A)Tj /Span<</ActualText<FEFF00420043>>>BDC(xy)Tj EMC(D)Tj ET",
     );
     assert_eq!(lines(&before), ["ABCD"]);
-    let (after, _) = textedit::replace_line(&before, 0, 0, "New").unwrap();
+    let (after, _) = replace(&before, 0, 0, "New").unwrap();
     assert_eq!(lines(&after), ["New"]);
     let (_, text) = shown("actual-text.pdf", &after);
     assert_eq!(text.trim(), "New");
@@ -287,20 +302,20 @@ fn changes_text_in_a_group_on_its_page_only() {
         assert_eq!(lines(&before), ["Body", "Header"]);
         let old = textedit::text_lines(&before, 0).unwrap().lines[1].clone();
         assert_eq!(old.start, (30.0, 305.0));
-        let (after, _) = textedit::replace_line(&before, 0, 1, new).unwrap();
+        let (after, _) = replace(&before, 0, 1, new).unwrap();
         assert_eq!(lines(&after), ["Body", new]);
         let other = textedit::text_lines(&after, 1).unwrap().lines;
         assert_eq!(other[1].text, "Header");
         let (_, text) = shown("group.pdf", &after);
         assert!(text.contains("Body") && !text.contains("Header"), "{text}");
         // Changed again, and the body of the same page.
-        let (again, _) = textedit::replace_line(&after, 0, 1, "Twice").unwrap();
-        let (again, _) = textedit::replace_line(&again, 0, 0, "Text").unwrap();
+        let (again, _) = replace(&after, 0, 1, "Twice").unwrap();
+        let (again, _) = replace(&again, 0, 0, "Text").unwrap();
         assert_eq!(lines(&again), ["Text", "Twice"]);
 
         // Drawn by one page only, the old text leaves the file.
         let before = pages_with_group(body, group, 1);
-        let (after, _) = textedit::replace_line(&before, 0, 1, new).unwrap();
+        let (after, _) = replace(&before, 0, 1, new).unwrap();
         assert_eq!(lines(&after), ["Body", new]);
         assert!(file_draws(&before, "Header") && !file_draws(&after, "Header"));
     }
@@ -311,7 +326,7 @@ fn changes_text_in_a_group_on_its_page_only() {
 fn changes_one_of_two_equal_groups() {
     let body = "/Fm Do q 1 0 0 1 0 -100 cm /Fm Do Q";
     let before = pages_with_group(body, "BT /F1 10 Tf 20 300 Td (Same) Tj ET", 1);
-    let (after, _) = textedit::replace_line(&before, 0, 1, "Other").unwrap();
+    let (after, _) = replace(&before, 0, 1, "Other").unwrap();
     assert_eq!(lines(&after), ["Same", "Other"]);
 }
 
@@ -339,7 +354,7 @@ fn reads_raised_text_as_part_of_its_line() {
         ]
     );
     // All of it goes, and the new text sits on the line.
-    let (after, _) = textedit::replace_line(&before, 0, 0, "z").unwrap();
+    let (after, _) = replace(&before, 0, 0, "z").unwrap();
     let now = textedit::text_lines(&after, 0).unwrap().lines;
     assert_eq!(now.len(), 2);
     assert_eq!((now[0].text.as_str(), now[0].start), ("z", (20.0, 200.0)));
@@ -356,7 +371,7 @@ fn leaves_invisible_and_doubled_text_out() {
     let texts: Vec<_> = read.lines.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(texts, ["seen", "Bold"]);
     // Both copies go.
-    let (after, _) = textedit::replace_line(&before, 0, 1, "").unwrap();
+    let (after, _) = replace(&before, 0, 1, "").unwrap();
     assert_eq!(lines(&after), ["seen"]);
 }
 
@@ -369,6 +384,16 @@ fn rules_separate_cells() {
          122 95 25 14 re f BT /F1 10 Tf 122 100 Td (Words) Tj 30 0 Td (meet) Tj ET",
     );
     assert_eq!(lines(&before), ["Cells", "meet", "Words meet"]);
+}
+
+/// How wide a gap between columns is goes by the text beside it, not by what
+/// the row starts with.
+#[test]
+fn small_text_at_the_start_does_not_cut_a_line() {
+    let before = page_with(
+        "BT /F1 6 Tf 20 200 Td (Small) Tj /F1 12 Tf 25 0 Td (one) Tj 32 0 Td (two) Tj ET",
+    );
+    assert_eq!(lines(&before), ["Small one two"]);
 }
 
 #[test]
@@ -384,7 +409,7 @@ fn keeps_a_centred_line_centred() {
         "{read:?}"
     );
     for new in ["Word", "كلمة"] {
-        let (after, _) = textedit::replace_line(&before, 0, 1, new).unwrap();
+        let (after, _) = replace(&before, 0, 1, new).unwrap();
         let now = textedit::text_lines(&after, 0).unwrap().lines;
         assert_eq!(now[1].text, new);
         let middle = (now[1].start.0 + now[1].end.0) / 2.0;
@@ -446,6 +471,216 @@ fn gives_the_app_lines_in_place_and_in_colour() {
 
     let doc = pdf().open(&fixture("password.pdf"), Some("rivet")).unwrap();
     assert!(!doc.editable_lines(0).unwrap().lines.is_empty());
+}
+
+fn change(line: u32, text: &str) -> LineChange {
+    LineChange {
+        line,
+        text: text.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// Words that stay keep their look, even letters the file doesn't name, and
+/// their place in the order the file draws text.
+#[test]
+fn changes_only_the_words_that_changed() {
+    let _serial = serial();
+    let before = page_with(
+        "BT /F1 10 Tf 20 200 Td 1 0 0 rg (Red ) Tj 0 0 1 rg (blue ) Tj 0 g (black end) Tj ET",
+    );
+    let colors = |bytes: &[u8]| {
+        let path = temp_dir("text-edit-words").join("page.pdf");
+        std::fs::write(&path, bytes).unwrap();
+        let doc = pdf().open(&path, None).unwrap();
+        let line = doc.editable_lines(0).unwrap().lines.remove(0);
+        let runs = line.runs.into_iter().map(|r| {
+            let c = r.color.unwrap();
+            (r.text.trim().to_owned(), [c.r, c.g, c.b])
+        });
+        (runs.collect::<Vec<_>>(), page_text(&doc, 0))
+    };
+    let run = |text: &str, color| (text.to_owned(), color);
+    let (red, blue, black) = ([255, 0, 0], [0, 0, 255], [0, 0, 0]);
+    for (new, runs) in [
+        (
+            "Red green black end",
+            vec![run("Red", red), run("green", blue), run("black end", black)],
+        ),
+        (
+            "Red blue sky black end",
+            vec![
+                run("Red", red),
+                run("blue sky", blue),
+                run("black end", black),
+            ],
+        ),
+        (
+            "Red black end",
+            vec![run("Red", red), run("black end", black)],
+        ),
+        (
+            "Red أزرق black end",
+            vec![run("Red", red), run("أزرق", blue), run("black end", black)],
+        ),
+    ] {
+        let (after, _) = replace(&before, 0, 0, new).unwrap();
+        assert_eq!(lines(&after), [new]);
+        let (found, text) = colors(&after);
+        assert_eq!(found, runs, "{new}");
+        assert_eq!(text.trim(), new);
+    }
+
+    // The file says it doesn't know what the code of "d" shows.
+    let before = page_with("BT /F1 10 Tf 20 200 Td (Some oddly nice words) Tj ET");
+    let mut doc = Document::load_mem(&before).unwrap();
+    let map = "1 beginbfchar <64> <FFFD> endbfchar 1 beginbfchar <6F> <006F> endbfchar";
+    let map = doc.add_object(Stream::new(Dictionary::new(), map.into()));
+    for object in doc.objects.values_mut() {
+        if let Ok(font) = object.as_dict_mut()
+            && font.has(b"BaseFont")
+        {
+            font.set("ToUnicode", map);
+        }
+    }
+    let mut before = Vec::new();
+    doc.save_to(&mut before).unwrap();
+    let old = lines(&before).remove(0);
+    assert_eq!(old, "Some o\u{FFFD}\u{FFFD}ly nice wor\u{FFFD}s");
+    let new = old.replace("nice", "short");
+    let (after, _) = replace(&before, 0, 0, &new).unwrap();
+    assert_eq!(lines(&after), [new.as_str()]);
+    let error = replace(&before, 0, 0, &old.replace("ly", "")).unwrap_err();
+    assert_eq!(error.code, ErrorCode::UnreadableLetter);
+}
+
+/// A justified line still reaches both sides; one with little left doesn't.
+#[test]
+fn stretches_a_justified_line_again() {
+    let before = page_with(
+        "BT /F1 10 Tf 5 Tw 14 TL 20 200 Td (one two three four five six) Tj T* \
+         (six five four three two one) Tj T* (one two three four five six) Tj ET",
+    );
+    let read = |bytes: &[u8]| textedit::text_lines(bytes, 0).unwrap().lines[1].clone();
+    let old = read(&before);
+    assert_eq!(old.align, LineAlign::Justify);
+    for new in ["six five for three two one", "six five خمسة three two one"] {
+        let now = read(&replace(&before, 0, 1, new).unwrap().0);
+        assert_eq!(now.text, new);
+        assert!((now.start.0 - old.start.0).abs() < 0.1, "{now:?}");
+        assert!((now.end.0 - old.end.0).abs() < 0.1, "{now:?}");
+    }
+    let now = read(&replace(&before, 0, 1, "six five").unwrap().0);
+    assert!(now.start.0 == old.start.0 && now.end.0 < 90.0, "{now:?}");
+}
+
+#[test]
+fn shrinks_a_line_that_does_not_fit() {
+    // A cell from 20 to 120, and text beside it.
+    let before = page_with(
+        "20 190 100 20 re S BT /F1 10 Tf 25 196 Td (In a cell) Tj 110 0 Td (Beside) Tj ET",
+    );
+    let mut longer = change(0, "In a cell too small for this");
+    let (after, outcome) = textedit::replace_line(&before, 0, &longer).unwrap();
+    assert!(!outcome.fits);
+    let read = |bytes: &[u8]| textedit::text_lines(bytes, 0).unwrap().lines;
+    // (It runs over what's beside it.)
+    assert!(read(&after).iter().all(|l| l.text != longer.text));
+
+    longer.shrink = true;
+    let (after, outcome) = textedit::replace_line(&before, 0, &longer).unwrap();
+    assert!(outcome.fits);
+    let now = read(&after);
+    assert_eq!(now[0].text, longer.text);
+    assert!(now[0].size < 8.0 && now[0].end.0 <= 120.5, "{:?}", now[0]);
+    assert_eq!((now[1].text.as_str(), now[1].size), ("Beside", 10.0));
+
+    let (_, outcome) = textedit::replace_line(&before, 0, &change(0, "In a room")).unwrap();
+    assert!(outcome.fits);
+}
+
+#[test]
+fn writes_in_the_font_asked_for() {
+    let before = page_with("BT /F1 10 Tf 20 200 Td (Some words) Tj ET");
+    let mut amiri = change(0, "Some letters");
+    amiri.font = Some(TextFont {
+        family: "Amiri".to_owned(),
+        bundled: true,
+    });
+    let (after, outcome) = textedit::replace_line(&before, 0, &amiri).unwrap();
+    let family = "Amiri".to_owned();
+    assert_eq!(outcome.font, NewFont::Chosen { family });
+    let line = textedit::text_lines(&after, 0).unwrap().lines.remove(0);
+    let fonts: Vec<_> = line.runs.iter().map(|r| r.font.family.as_deref()).collect();
+    assert_eq!(fonts, [Some("Helvetica"), Some("Amiri")]);
+}
+
+/// In the open document: undo and redo, and saving, which leaves nothing of
+/// the old text in the file, however often it's saved.
+#[test]
+fn changes_undoes_and_saves_in_an_open_document() {
+    let _serial = serial();
+    let dir = temp_dir("text-edit-open");
+    let (path, saved) = (dir.join("page.pdf"), dir.join("saved.pdf"));
+    let body = "BT /F1 10 Tf 20 200 Td (Secret text) Tj ET /Fm Do";
+    let group = "BT /F1 10 Tf 20 300 Td (Hidden header) Tj ET";
+    std::fs::write(&path, pages_with_group(body, group, 1)).unwrap();
+    let mut doc = pdf().open(&path, None).unwrap();
+    let texts = |doc: &rivet_core::Document| -> Vec<String> {
+        let lines = doc.editable_lines(0).unwrap().lines;
+        lines.into_iter().map(|l| l.text).collect()
+    };
+    let old = ["Secret text", "Hidden header"];
+    assert_eq!(texts(&doc), old);
+
+    let mut first = change(0, "Public text");
+    first.was = Some("Another line".to_owned());
+    assert!(doc.change_line(0, &first).is_err());
+    first.was = Some("Secret text".to_owned());
+    let outcome = doc.check_line(0, &first).unwrap();
+    assert_eq!(texts(&doc), old, "checking changes nothing");
+    let (before, done) = doc.change_line(0, &first).unwrap();
+    assert_eq!(done, outcome);
+    doc.change_line(0, &change(1, "عنوان")).unwrap();
+    let new = ["Public text", "عنوان"];
+    assert_eq!(texts(&doc), new);
+
+    let after = doc.snapshot().unwrap();
+    doc.restore(before).unwrap();
+    assert_eq!(texts(&doc), old);
+    doc.restore(after).unwrap();
+    assert_eq!(texts(&doc), new);
+
+    for _ in 0..2 {
+        doc.save(&saved).unwrap();
+        let bytes = std::fs::read(&saved).unwrap();
+        assert_eq!(lines(&bytes), new);
+        assert!(!file_draws(&bytes, "Secret") && !file_draws(&bytes, "Hidden"));
+        assert!(!file_draws(&bytes, "536563726574"), "nor as hex");
+    }
+
+    let mut locked = pdf().open(&fixture("password.pdf"), Some("rivet")).unwrap();
+    let error = locked.change_line(0, &change(0, "x")).err().unwrap();
+    assert_eq!(error.code, ErrorCode::EditProtected);
+}
+
+/// Through the engine: the page's picture changes, and changes back.
+#[test]
+fn the_engine_draws_the_change_and_its_undo() {
+    let _serial = serial();
+    let engine = rivet_core::Engine::start(&common::pdfium_dir()).unwrap();
+    let (doc, _) = engine.open(&fixture("basic.pdf"), None).unwrap();
+    let draw = || engine.render(doc, 0, 1.0, Rotation::None).unwrap().rgba;
+    let old = draw();
+    let (before, _) = engine
+        .change_line(doc, 0, change(1, "The quick brown cat."))
+        .unwrap();
+    let new = draw();
+    assert!(old != new);
+    let after = engine.swap_page_snapshot(doc, 0, before).unwrap();
+    assert!(draw() == old);
+    engine.swap_page_snapshot(doc, 0, after).unwrap();
+    assert!(draw() == new);
 }
 
 /// Changes a sample of the lines of every PDF in `tests/private/` (real files,
@@ -520,7 +755,7 @@ fn check_real_file(path: &std::path::Path) {
             // Longer text could run into what's beside it and be read as one
             // line with it: so a letter, or nothing at all.
             let new = if page % 2 == 0 { "س" } else { "" };
-            let Ok((after, _)) = textedit::replace_line(&before, page, at, new) else {
+            let Ok((after, _)) = replace(&before, page, at, new) else {
                 refused += 1;
                 continue;
             };
@@ -544,4 +779,79 @@ fn check_real_file(path: &std::path::Path) {
          (page, changed, disturbed): {moved:?}",
         path.file_name().unwrap().to_string_lossy()
     );
+}
+
+/// Changes, adds and removes a word in lines of every page of the private
+/// files: the line reads as asked, for us and for PDFium, and nothing else
+/// changes. Prints counts only; `RIVET_FILE=guide` tries just that file.
+#[test]
+#[ignore = "needs private files"]
+fn real_files_take_changed_words() {
+    let _serial = serial();
+    let dir = temp_dir("text-edit-words");
+    for file in std::fs::read_dir(common::repo_root().join("tests/private")).unwrap() {
+        let path = file.unwrap().path();
+        let only = std::env::var("RIVET_FILE").unwrap_or_default();
+        if !path.to_string_lossy().contains(&only) {
+            continue;
+        }
+        let before = std::fs::read(&path).unwrap();
+        let doc = pdf().open(&path, None).unwrap();
+        let (mut tried, mut refused, mut misread, mut disturbed) = (0, 0, Vec::new(), Vec::new());
+        let (mut shown, mut lost) = (0, Vec::new());
+        for page in 0..doc.page_count() {
+            let read = textedit::text_lines(&before, page).unwrap();
+            let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let seen = squeeze(&page_text(&doc, page));
+            let long: Vec<_> = (0..read.lines.len())
+                .filter(|&i| read.lines[i].text.split(' ').count() >= 4)
+                .collect();
+            for (n, &at) in long.iter().enumerate().skip(page as usize % 4).step_by(4) {
+                let old = &read.lines[at].text;
+                let mut words: Vec<&str> = old.split(' ').collect();
+                let new = if read.lines[at].rtl {
+                    "كتاب"
+                } else {
+                    "word"
+                };
+                match n % 3 {
+                    0 => words[1] = new,
+                    1 => words.insert(2, new),
+                    _ => drop(words.remove(1)),
+                }
+                let wanted = words.join(" ");
+                tried += 1;
+                let Ok((after, _)) = replace(&before, page, at, &wanted) else {
+                    refused += 1;
+                    continue;
+                };
+                let now = textedit::text_lines(&after, page).unwrap().lines;
+                let same = |t: &str| now.iter().any(|l| squeeze(&l.text) == squeeze(t));
+                if !same(&wanted) {
+                    misread.push((page + 1, at + 1));
+                }
+                let others = read.lines.iter().enumerate().filter(|(i, _)| *i != at);
+                disturbed.extend(
+                    others
+                        .filter(|(_, l)| !same(&l.text))
+                        .map(|(i, _)| (page + 1, at + 1, i + 1)),
+                );
+                // Where PDFium read the old line as we do, it does the new one.
+                if seen.contains(&squeeze(old)) {
+                    shown += 1;
+                    let out = dir.join("changed.pdf");
+                    std::fs::write(&out, &after).unwrap();
+                    let text = page_text(&pdf().open(&out, None).unwrap(), page);
+                    if !squeeze(&text).contains(&squeeze(&wanted)) {
+                        lost.push((page + 1, at + 1, n % 3));
+                    }
+                }
+            }
+        }
+        println!(
+            "{}: {tried} tried, {refused} refused; misread (page, line) {misread:?}; others \
+             disturbed {disturbed:?}; {shown} compared with PDFium, not found {lost:?}",
+            path.file_name().unwrap().to_string_lossy()
+        );
+    }
 }
