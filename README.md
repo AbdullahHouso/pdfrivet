@@ -6,9 +6,9 @@
 
 <p align="center"><strong>A free, fast PDF reader and editor for Windows, Linux and macOS.</strong></p>
 
-> **0.3** is out: get it from [pdfrivet.com](https://pdfrivet.com). It adds page tools
-> (organize, merge, split, extract, flatten), compress, password protection, repair,
-> conversion to and from images and web pages, and two files side by side.
+> **0.4** is out: get it from [pdfrivet.com](https://pdfrivet.com). It edits the text already
+> in a PDF (Arabic included), keeps your PDF folders on the start page, and selects several
+> annotations at once.
 
 ## What it can do (0.4)
 
